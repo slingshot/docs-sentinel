@@ -251,3 +251,48 @@ oc_runs() { ls "$RUNNER_TEMP"/opencode-events-*.jsonl 2>/dev/null | grep -c '' |
   [ "$status" -eq 0 ]
   [ "$(out degraded)" = "" ]
 }
+
+# ─── Symlinks: the auditor's tools check the path they are given, not where it points ─────────────
+
+@test "a symlink to a file outside the repository stops the run before any model call" {
+  echo secret > "$BATS_TEST_TMPDIR/outside.txt"
+  ln -s "$BATS_TEST_TMPDIR/outside.txt" notes.md
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"notes.md -> outside the repository"* ]]
+  [ "$(out degraded)" = "execution" ]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+}
+
+@test "a symlink into .git stops the run" {
+  ln -s .git/config git-alias.md
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"git-alias.md -> .git"* ]]
+}
+
+@test "a relative link that climbs out, through a linked directory, stops the run" {
+  mkdir -p docs && ln -s ../.. docs/up
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"docs/up -> outside the repository"* ]]
+}
+
+@test "a dangling symlink stops the run (write would create its target)" {
+  ln -s "$BATS_TEST_TMPDIR/nowhere/new.md" dangling.md
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"dangling.md (unresolvable)"* ]]
+}
+
+@test "symlinks that stay inside the repository are fine" {
+  echo "agents" > AGENTS.md && ln -s AGENTS.md CLAUDE.md && mkdir sub && ln -s ../README.md sub/README.md
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 0 ]
+  [ "$(out degraded)" = "" ]
+}

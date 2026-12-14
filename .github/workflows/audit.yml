@@ -210,6 +210,9 @@ jobs:
           git -C "$ENGINE_CHECKOUT" remote add origin "${SERVER_URL}/${REPO_SLUG}.git"
           git -C "$ENGINE_CHECKOUT" fetch -q --depth 1 origin "$PIN"
           git -C "$ENGINE_CHECKOUT" checkout -q FETCH_HEAD
+          # Files read-only from here on: nothing later in the job may rewrite the scripts it runs.
+          # (Directories stay writable so runner cleanup can still remove the checkout.)
+          find "$ENGINE_CHECKOUT/engine" -type f -exec chmod a-w {} +
           echo "ENGINE_DIR=$ENGINE_CHECKOUT/engine" >> "$GITHUB_ENV"
 
       - name: Validate policy file
@@ -477,6 +480,9 @@ jobs:
           git -C "$ENGINE_CHECKOUT" remote add origin "${SERVER_URL}/${REPO_SLUG}.git"
           git -C "$ENGINE_CHECKOUT" fetch -q --depth 1 origin "$PIN"
           git -C "$ENGINE_CHECKOUT" checkout -q FETCH_HEAD
+          # Files read-only from here on: nothing later in the job may rewrite the scripts it runs.
+          # (Directories stay writable so runner cleanup can still remove the checkout.)
+          find "$ENGINE_CHECKOUT/engine" -type f -exec chmod a-w {} +
           echo "ENGINE_DIR=$ENGINE_CHECKOUT/engine" >> "$GITHUB_ENV"
 
       - name: Validate policy file

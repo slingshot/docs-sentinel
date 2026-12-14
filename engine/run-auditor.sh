@@ -90,6 +90,57 @@ git_restore() {
   tar -xf "$GIT_SNAP"
 }
 
+# ─── Symlinks out of the tree ────────────────────────────────────────────────────────────────────
+# The auditor's file tools check the path they are given, not where a symlink points. A committed
+# `notes.md -> ../../docs-sentinel/engine/guardrail.sh` or `-> /proc/self/environ` would let it edit
+# the engine or read the API key, and `-> .git/config` reaches git's executable settings. So before
+# any model call, every symlink outside .git must resolve inside the tree and outside .git. A link
+# that cannot be resolved (dangling, a loop) is refused too: `write` would create its target.
+# Links that stay inside (e.g. CLAUDE.md -> AGENTS.md) are fine.
+ROOT=$(pwd -P)
+
+resolve_link() {
+  local p="$1" t d n=0
+  while [ -L "$p" ]; do
+    t=$(readlink "$p")
+    case "$t" in /*) p="$t" ;; *) p="$(dirname "$p")/$t" ;; esac
+    n=$((n + 1)); [ "$n" -le 40 ] || return 1
+  done
+  # Canonicalise: a directory as itself (its name may be `..`), anything else via its parent.
+  if [ -d "$p" ]; then
+    (cd "$p" 2> /dev/null && pwd -P) || return 1
+    return 0
+  fi
+  [ -e "$p" ] || return 1
+  d=$(cd "$(dirname "$p")" 2> /dev/null && pwd -P) || return 1
+  printf '%s/%s' "$d" "$(basename "$p")"
+}
+
+escaping=()
+while IFS= read -r link; do
+  if ! target=$(resolve_link "$link"); then
+    escaping+=("$link (unresolvable)")
+    continue
+  fi
+  case "$target/" in
+    "$ROOT/.git/"*) escaping+=("$link -> .git") ;;
+    "$ROOT/"*) ;;
+    *) escaping+=("$link -> outside the repository") ;;
+  esac
+done < <(find . -path ./.git -prune -o -type l -print)
+
+if [ "${#escaping[@]}" -gt 0 ]; then
+  listing=$(printf '%s; ' "${escaping[@]}" | cut -c1-250)
+  echo "::error::Refusing to run the auditor: symlink(s) point outside the repository or into .git: ${listing}"
+  {
+    echo "degraded=execution"
+    echo "degraded_reason=symlink(s) point outside the repository or into .git: ${listing}"
+    echo "summary_path=$SUMMARY_OUT"
+  } >> "$GITHUB_OUTPUT"
+  : > "$SUMMARY_OUT"
+  exit 1
+fi
+
 degraded=""
 degraded_reason=""
 attempt=1

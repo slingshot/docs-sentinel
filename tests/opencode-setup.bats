@@ -31,7 +31,7 @@ cfg() { jq -r "$1" "$CFG"; }
   for p in bash webfetch websearch task skill todowrite question lsp external_directory doom_loop; do
     [ "$(cfg ".permission.$p")" = "deny" ] || { echo "permission.$p is $(cfg ".permission.$p")"; return 1; }
   done
-  for p in read glob grep list; do
+  for p in glob grep list; do
     [ "$(cfg ".permission.$p")" = "allow" ] || { echo "permission.$p is not allow"; return 1; }
   done
 }
@@ -50,11 +50,13 @@ cfg() { jq -r "$1" "$CFG"; }
   [ "$(cfg '[.permission | to_entries[] | select(.value != "deny") | .key] | sort | join(",")')" = "edit,glob,grep,list,read" ]
 }
 
-@test "edit (which also governs write) is denied under any .git, last rule winning" {
+@test "read and edit (which also governs write) are denied under any .git, last rule winning" {
   run_setup
-  [ "$(cfg '.permission.edit | keys_unsorted | join(" ")')" = '* .git .git/* */.git */.git/*' ]
-  [ "$(cfg '.permission.edit["*"]')" = "allow" ]
-  [ "$(cfg '[.permission.edit | to_entries[] | select(.key != "*") | .value] | unique | join(",")')" = "deny" ]
+  for p in read edit; do
+    [ "$(cfg ".permission.$p | keys_unsorted | join(\" \")")" = '* .git .git/* */.git */.git/*' ]
+    [ "$(cfg ".permission.$p[\"*\"]")" = "allow" ]
+    [ "$(cfg "[.permission.$p | to_entries[] | select(.key != \"*\") | .value] | unique | join(\",\")")" = "deny" ]
+  done
 }
 
 @test "repo-controlled programs stay off: formatter, lsp; autoupdate and sharing disabled" {

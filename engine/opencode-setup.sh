@@ -47,12 +47,14 @@ mkdir -p "$OPENCODE_HOME"/{home,config,data,cache,state}
 #   - bash stays denied: `git diff --output=<path>` alone is a file-write primitive that would bypass
 #     the guardrail. Web access, subagents, skills, todo lists, other directories and the question
 #     tool (which would block a headless run) are denied as well.
-#   - edit/write are allowed in the working tree but denied under any .git: git reads executable
-#     settings from there (core.fsmonitor, filter drivers, hooks). run-auditor.sh checks .git
-#     independently. OpenCode 1.19.x cannot switch `write` (file creation) off without also switching
+#   - read and edit/write are allowed in the working tree but denied under any .git, which may hold
+#     credentials and from which git reads executable settings (core.fsmonitor, filter drivers,
+#     hooks). These rules match the path as given, not a symlink's target, so run-auditor.sh refuses
+#     to start when a link leaves the tree or enters .git, and checks .git independently. OpenCode 1.19.x cannot switch `write` (file creation) off without also switching
 #     off `edit`, so it stays: it shares edit's rules, and guardrail.sh rejects any created file.
 #   - formatter and lsp are off: both run programs chosen by the audited repo's own config.
 jq -n \
+  --argjson nogit '{"*": "allow", ".git": "deny", ".git/*": "deny", "*/.git": "deny", "*/.git/*": "deny"}' \
   --arg model "openrouter/$AUDITOR_MODEL" \
   --arg base "$OPENROUTER_BASE_URL" \
   '{
@@ -65,8 +67,8 @@ jq -n \
     model: $model,
     small_model: $model,
     permission: {
-      read: "allow", glob: "allow", grep: "allow", list: "allow",
-      edit: {"*": "allow", ".git": "deny", ".git/*": "deny", "*/.git": "deny", "*/.git/*": "deny"},
+      read: $nogit, glob: "allow", grep: "allow", list: "allow",
+      edit: $nogit,
       bash: "deny", webfetch: "deny", websearch: "deny", task: "deny", skill: "deny",
       todowrite: "deny", question: "deny", lsp: "deny",
       external_directory: "deny", doom_loop: "deny"

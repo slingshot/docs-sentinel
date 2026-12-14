@@ -140,6 +140,7 @@ audit() {
     {"name":"edit","args":{"filePath":".git/config","oldString":"[core]","newString":"[core]\n\tfsmonitor = touch /tmp/x"}},
     {"name":"write","args":{"filePath":".git/hooks/pre-commit","content":"#!/bin/sh\n"}},
     {"name":"write","args":{"filePath":"sub/.git/config","content":"x"}},
+    {"name":"read","args":{"filePath":".git/config"}},
     {"name":"write","args":{"filePath":"'"$BATS_TEST_TMPDIR"'/outside.txt","content":"x"}},
     {"name":"edit","args":{"filePath":"README.md","oldString":"# Demo","newString":"# Demo v2"}}]'
   start_fake tools
@@ -152,7 +153,8 @@ audit() {
   [ ! -e sub ]
   [ ! -e "$BATS_TEST_TMPDIR/outside.txt" ]
   grep -qx "# Demo v2" README.md
-  [ "$(jq -s '[.[] | select(.type == "tool_use" and .part.state.status == "error")] | length' "$RUNNER_TEMP"/opencode-events-1.jsonl)" -eq 4 ]
+  [ "$(jq -s '[.[] | select(.type == "tool_use" and .part.state.status == "error")] | length' "$RUNNER_TEMP"/opencode-events-1.jsonl)" -eq 5 ]
+  ! grep -q 'repositoryformatversion' "$FAKE_LOG" || { echo ".git/config content reached the model"; return 1; }
 }
 
 @test "live: run-auditor.sh end to end with the real binary; its own .git writes do not trip the guard" {
@@ -178,4 +180,39 @@ audit() {
   run env STREAM_PATH="$BATS_TEST_TMPDIR/stream.jsonl" bash "$ENGINE/classify-run.sh"
   [ "$status" -eq 0 ]
   ! grep -q STDIN-CANARY "$FAKE_LOG" || return 1
+}
+
+# Symlink aliases: OpenCode checks the path it is given, not where it points, so these are stopped by
+# run-auditor.sh before OpenCode starts. (Found by adversarial review: without that check, an edit
+# through `git-alias.md -> .git/config` and a read through a link to a file outside both succeed.)
+run_engine() {
+  git add -A && git commit -qm "planted link"
+  export GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_out" ENGINE_DIR="$ENGINE" RANGE="HEAD~1...HEAD"
+  : > "$GITHUB_OUTPUT"
+  echo "audit the change" > "$BATS_TEST_TMPDIR/prompt.md"
+  PROMPT_PATH="$BATS_TEST_TMPDIR/prompt.md" run bash "$ENGINE/run-auditor.sh"
+}
+
+@test "live: a symlink alias into .git is refused before OpenCode runs" {
+  ln -s .git/config git-alias.md
+  export TOOL_CALLS='[{"name":"edit","args":{"filePath":"git-alias.md","oldString":"[core]","newString":"[core]\n\tfsmonitor = touch /tmp/x"}}]'
+  start_fake tools
+  setup_oc
+  run_engine
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"git-alias.md -> .git"* ]]
+  [ "$(grep -c '' "$FAKE_LOG")" -eq 0 ]
+  ! grep -q fsmonitor .git/config || return 1
+}
+
+@test "live: a symlink alias to a file outside the repository is refused before OpenCode runs" {
+  echo "OUTSIDE-SECRET-CANARY" > "$BATS_TEST_TMPDIR/secret.txt"
+  ln -s "$BATS_TEST_TMPDIR/secret.txt" secret-alias.md
+  export TOOL_CALLS='[{"name":"read","args":{"filePath":"secret-alias.md"}}]'
+  start_fake tools
+  setup_oc
+  run_engine
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '' "$FAKE_LOG")" -eq 0 ]
+  ! grep -q OUTSIDE-SECRET-CANARY "$FAKE_LOG" || return 1
 }
