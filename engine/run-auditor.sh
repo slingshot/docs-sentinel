@@ -99,6 +99,10 @@ git_restore() {
 # Links that stay inside (e.g. CLAUDE.md -> AGENTS.md) are fine.
 ROOT=$(pwd -P)
 
+# File names are attacker-chosen and end up in `::error::` lines and $GITHUB_OUTPUT, both
+# line-oriented: every control character (newline included) becomes a space.
+one_line() { LC_ALL=C tr '\000-\037\177' ' '; }
+
 resolve_link() {
   local p="$1" t d n=0
   while [ -L "$p" ]; do
@@ -140,7 +144,7 @@ nested_git() { find . -path ./.git -prune -o -name .git -print0; }
 while IFS= read -r -d '' g; do escaping+=("$g (nested git repository)"); done < <(nested_git)
 
 if [ "${#escaping[@]}" -gt 0 ]; then
-  listing=$(printf '%s; ' "${escaping[@]}" | cut -c1-250)
+  listing=$(printf '%s; ' "${escaping[@]}" | one_line | cut -c1-250)
   echo "::error::Refusing to run the auditor: symlink(s) leaving the repository or nested git repositories: ${listing}"
   {
     echo "degraded=execution"
@@ -171,14 +175,14 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   STREAMS+=("$STREAM")
 
   # Nested repositories first (removed with rm, no git involved), then top-level .git tampering.
-  tampered=$(nested_git | tr '\0\n' '  ')
+  tampered=$(nested_git | one_line)
   if [ -n "$tampered" ]; then
     while IFS= read -r -d '' g; do
       case "$g" in ./*) rm -rf -- "$g" ;; esac
     done < <(nested_git)
     tampered="nested git repository: $tampered"
   elif ! tampered=$(git_unchanged); then
-    tampered=$(printf '%s' "$tampered" | tr '\n' ' ')
+    tampered=$(printf '%s' "$tampered" | one_line)
   else
     tampered=""
   fi
@@ -242,7 +246,7 @@ if [ -n "$degraded" ]; then
 fi
 
 # GITHUB_OUTPUT is line-oriented; a multi-line reason would corrupt it.
-degraded_reason=$(printf '%s' "$degraded_reason" | tr '\n\r' '  ' | cut -c1-300)
+degraded_reason=$(printf '%s' "$degraded_reason" | one_line | cut -c1-300)
 
 {
   echo "degraded=$degraded"

@@ -365,3 +365,13 @@ plant_nested_payload() {
   [ -d "$victim/.git" ] || { echo "deleted a path outside the repository"; return 1; }
   [ -z "$(find . -path ./.git -prune -o -name .git -print)" ]
 }
+
+@test "file names cannot inject lines into GITHUB_OUTPUT or workflow commands" {
+  ln -s "$BATS_TEST_TMPDIR" "$(printf 'x\ndegraded=\n::warning::injected')"
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '^degraded=' "$GITHUB_OUTPUT")" -eq 1 ]
+  [ "$(out degraded)" = "execution" ]
+  ! printf '%s\n' "$output" | grep -q '^::warning::injected' || return 1
+}
