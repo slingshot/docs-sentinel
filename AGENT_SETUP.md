@@ -54,7 +54,7 @@ permissions:
 
 jobs:
   docs-sentinel:
-    uses: slingshot/docs-sentinel/.github/workflows/audit.yml@v1
+    uses: slingshot/docs-sentinel/.github/workflows/audit.yml@v2
     secrets:
       MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
       SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
@@ -67,8 +67,12 @@ Notes:
 - The defaults (budgets 15 files / 800 lines, lockfile skip list, `docs/sync` branch, GLM 5.3 Flash via
   OpenRouter) are sensible — only add `with:` keys the survey justifies. Full inputs table:
   [README → Inputs](https://github.com/slingshot/docs-sentinel#inputs).
-- If the repo pays for Anthropic directly instead of OpenRouter, use the
-  [Anthropic-native recipe](https://github.com/slingshot/docs-sentinel#using-anthropic-directly-instead-of-openrouter).
+- The auditor is OpenCode and always talks to OpenRouter; there is no Anthropic-native path. To
+  change models, set `model` to an OpenRouter slug (Anthropic models included, e.g.
+  `anthropic/claude-haiku-5.5`) and `effort` to a variant that model declares, or `''`. A
+  combination the pinned OpenCode does not support fails the job with the valid values listed.
+- If the repo already calls `audit.yml@v1`, follow
+  [README → Upgrading from v1](https://github.com/slingshot/docs-sentinel#upgrading-from-v1).
 - The sync commit auto-matches your repo's commit convention (commitlint, commit templates,
   commitizen/cocogitto/gitlint); `commit-body-line-length` (default 100) tunes the fallback body
   wrap for repos with no detectable convention.

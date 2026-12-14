@@ -11,13 +11,10 @@ name: Docs Sentinel
 # job.workflow_sha — the exact commit of this workflow file the caller pinned — so consumer
 # workspaces stay pristine and engine and workflow can never skew.
 #
-# Default model routing goes through OpenRouter (Anthropic-compatible endpoint, bearer auth):
-# GLM 5.3 Flash on both tiers (main and Haiku/background). Both are pinned to
-# concrete versions rather than a '~...-latest' floating alias, so a run is reproducible and an
-# upstream rebuild cannot change the auditor under you. Reasoning runs at `xhigh` effort on every
-# tier — which requires `xhigh_effort` in model-capabilities, or Claude Code clamps it to `high`.
-# For Anthropic-native auth: use-bearer-auth: false, anthropic-base-url: '', model: '',
-# small-model: ''.
+# The auditor is OpenCode (pinned to an exact npm version), talking to OpenRouter directly. The
+# default model is GLM 5.3 Flash at `high` effort, the pairing benchmarked in bench/. OpenCode runs
+# with no shell, no web access, no subagents, and none of the audited repo's own OpenCode config,
+# plugins or instruction files: see engine/opencode-env.sh and engine/opencode-setup.sh.
 
 on:
   workflow_call:
@@ -62,37 +59,21 @@ on:
         description: Runner label for all jobs
         type: string
         default: ubuntu-latest
-      claude-code-version:
-        description: Pinned @anthropic-ai/claude-code npm version
+      opencode-version:
+        description: Exact opencode-ai npm version the auditor runs on. Its built-in model catalog decides which models and effort values are valid.
         type: string
-        default: '2.1.223'
-      anthropic-base-url:
-        description: Gateway base URL (empty = Anthropic default endpoint)
-        type: string
-        default: 'https://openrouter.ai/api'
+        default: '1.19.6'
       model:
-        description: Main session model slug (empty = Claude Code defaults)
-        type: string
-        default: 'z-ai/glm-5.3-flash'
-      small-model:
-        description: Haiku-tier / background model slug (empty = Claude Code defaults)
+        description: OpenRouter model slug the auditor runs on (must be in the pinned OpenCode's model catalog)
         type: string
         default: 'z-ai/glm-5.3-flash'
       effort:
-        description: 'Reasoning effort for every tier: low|medium|high|xhigh|max|auto (empty = leave to the model/gateway default)'
+        description: Reasoning effort, as an OpenCode variant the model declares (for GLM 5.3 Flash low|high|max). Empty = the model's default. Values the model does not declare fail the run instead of being silently ignored.
         type: string
-        default: 'xhigh'
-      model-capabilities:
-        description: Comma-separated CLAUDE capabilities declared for the pinned models. Claude Code gates reasoning by pattern-matching the model ID, so a gateway slug needs this or effort/thinking stay off. Empty = fall back to Claude Code's built-in detection.
-        type: string
-        default: 'effort,xhigh_effort,thinking,adaptive_thinking,interleaved_thinking'
-      use-bearer-auth:
-        description: 'true: MODEL_API_KEY -> ANTHROPIC_AUTH_TOKEN (OpenRouter-style). false: -> ANTHROPIC_API_KEY (Anthropic-native)'
-        type: boolean
-        default: true
+        default: 'high'
     secrets:
       MODEL_API_KEY:
-        description: API key for the model gateway. Unset -> the whole workflow no-ops gracefully.
+        description: OpenRouter API key. Unset -> the whole workflow no-ops gracefully.
         required: false
       SYNC_PR_TOKEN:
         description: PAT/App token for the sync PR so it triggers downstream CI. Unset -> GITHUB_TOKEN fallback (PR opens, checks won't auto-trigger).
@@ -242,59 +223,34 @@ jobs:
           fi
           echo "POLICY_FILE=$POLICY_FILE" >> "$GITHUB_ENV"
 
-      - name: Configure model routing
+      - name: Install and configure OpenCode
         env:
-          BASE_URL: ${{ inputs.anthropic-base-url }}
-          MODEL: ${{ inputs.model }}
-          SMALL: ${{ inputs.small-model }}
-          EFFORT: ${{ inputs.effort }}
-          CAPS: ${{ inputs.model-capabilities }}
+          OPENCODE_VERSION: ${{ inputs.opencode-version }}
+          AUDITOR_MODEL: ${{ inputs.model }}
+          AUDITOR_EFFORT: ${{ inputs.effort }}
         run: |
           set -euo pipefail
-          # Claude Code resolves models per TIER; pointing it at a non-Anthropic gateway means
-          # EVERY tier must map to a gateway slug — any tier left as a claude-* alias would be
-          # sent to the gateway as-is and fail. Empty inputs -> leave Claude Code's defaults.
-          if [ -n "$BASE_URL" ]; then echo "ANTHROPIC_BASE_URL=$BASE_URL" >> "$GITHUB_ENV"; fi
-          if [ -n "$MODEL" ]; then
-            {
-              echo "ANTHROPIC_MODEL=$MODEL"
-              echo "ANTHROPIC_DEFAULT_OPUS_MODEL=$MODEL"
-              echo "ANTHROPIC_DEFAULT_SONNET_MODEL=$MODEL"
-              echo "ANTHROPIC_DEFAULT_FABLE_MODEL=$MODEL"
-              echo "CLAUDE_CODE_SUBAGENT_MODEL=$MODEL"
-            } >> "$GITHUB_ENV"
+          if ! [[ "$OPENCODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::opencode-version must be an exact version like 1.19.6 (got '$OPENCODE_VERSION')."; exit 1
           fi
-          if [ -n "$SMALL" ]; then
-            {
-              echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=$SMALL"
-              echo "ANTHROPIC_SMALL_FAST_MODEL=$SMALL"
-            } >> "$GITHUB_ENV"
+          # Exact version, outside the workspace. npm (not bun) so the postinstall that links the
+          # platform binary runs; the platform packages are pinned to the same version.
+          npm install -g --prefix "$RUNNER_TEMP/opencode-cli" "opencode-ai@$OPENCODE_VERSION"
+          OPENCODE_BIN="$RUNNER_TEMP/opencode-cli/bin/opencode"
+          GOT=$("$OPENCODE_BIN" --version)
+          if [ "$GOT" != "$OPENCODE_VERSION" ]; then
+            echo "::error::installed OpenCode $GOT, expected $OPENCODE_VERSION."; exit 1
           fi
-          # Reasoning. Claude Code decides whether a model can think by pattern-matching the
-          # model ID against known Anthropic families, so a gateway slug lands in the "no
-          # reasoning" bucket and effort is silently ignored. Declaring capabilities per pinned
-          # tier opts the model back in. xhigh_effort IS in the default set because the default
-          # effort is xhigh — omit it and Claude Code silently clamps xhigh down to high, making
-          # the effort input a no-op. max_effort stays out: neither pinned model advertises it.
-          if [ -n "$CAPS" ]; then
-            if [ -n "$MODEL" ]; then
-              {
-                echo "ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES=$CAPS"
-                echo "ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES=$CAPS"
-                echo "ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES=$CAPS"
-              } >> "$GITHUB_ENV"
-            fi
-            if [ -n "$SMALL" ]; then
-              echo "ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES=$CAPS" >> "$GITHUB_ENV"
-            fi
-          fi
-          if [ -n "$EFFORT" ]; then
-            case "$EFFORT" in
-              low|medium|high|xhigh|max|auto) ;;
-              *) echo "::error::effort must be low|medium|high|xhigh|max|auto (got '$EFFORT')."; exit 1 ;;
-            esac
-            echo "CLAUDE_CODE_EFFORT_LEVEL=$EFFORT" >> "$GITHUB_ENV"
-          fi
+          export OPENCODE_BIN OPENCODE_HOME="$RUNNER_TEMP/opencode"
+          # Writes the isolated config, and fails here on a model or effort the pinned OpenCode would
+          # mishandle. Validates the values before they are written to GITHUB_ENV below.
+          bash "$ENGINE_DIR/opencode-setup.sh"
+          {
+            echo "OPENCODE_BIN=$OPENCODE_BIN"
+            echo "OPENCODE_HOME=$OPENCODE_HOME"
+            echo "AUDITOR_MODEL=$AUDITOR_MODEL"
+            echo "AUDITOR_EFFORT=$AUDITOR_EFFORT"
+          } >> "$GITHUB_ENV"
 
       - name: Build diff context
         env:
@@ -302,26 +258,21 @@ jobs:
           DIFF_EXCLUDE: ${{ inputs.diff-exclude }}
         run: bash "$ENGINE_DIR/build-context.sh"
 
-      - name: Run docs auditor (Claude Code CLI)
+      - name: Run docs auditor (OpenCode)
         id: audit
         # Step-level timeout, tighter than the job's. A JOB timeout is a cancellation: remaining
         # steps, including `always()` ones, are not reliably run — so a hung attempt would bypass
         # every rendering guarantee in Task 9 and go silent. A STEP timeout fails the step, leaving
-        # the render step to post the infra outcome.
+        # the render step to post the infra outcome. Each attempt is also capped at 9 minutes by
+        # opencode-auditor.sh, so two attempts fit inside it.
         timeout-minutes: 20
         env:
-          CLAUDE_VERSION: ${{ inputs.claude-code-version }}
           COMMIT_BODY_LINE_LENGTH: ${{ inputs.commit-body-line-length }}
           RANGE: ${{ needs.gate.outputs.range }}
           DIFF_EXCLUDE: ${{ inputs.diff-exclude }}
-          ANTHROPIC_AUTH_TOKEN: ${{ inputs.use-bearer-auth && secrets.MODEL_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ !inputs.use-bearer-auth && secrets.MODEL_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: |
           set -euo pipefail
-          # Install via npm (not bun) so the postinstall that fetches the native binary runs.
-          npm install -g --prefix "$RUNNER_TEMP/claude-cli" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
-          export PATH="$RUNNER_TEMP/claude-cli/bin:$PATH"
-          claude --version
           LINE_MAX="${COMMIT_BODY_LINE_LENGTH:-100}"
           if ! printf '%s' "$LINE_MAX" | grep -qE '^[1-9][0-9]*$'; then
             echo "::error::commit-body-line-length must be a positive integer (got '$LINE_MAX')."; exit 1
@@ -539,56 +490,34 @@ jobs:
           fi
           echo "POLICY_FILE=$POLICY_FILE" >> "$GITHUB_ENV"
 
-      - name: Configure model routing
+      - name: Install and configure OpenCode
         env:
-          BASE_URL: ${{ inputs.anthropic-base-url }}
-          MODEL: ${{ inputs.model }}
-          SMALL: ${{ inputs.small-model }}
-          EFFORT: ${{ inputs.effort }}
-          CAPS: ${{ inputs.model-capabilities }}
+          OPENCODE_VERSION: ${{ inputs.opencode-version }}
+          AUDITOR_MODEL: ${{ inputs.model }}
+          AUDITOR_EFFORT: ${{ inputs.effort }}
         run: |
           set -euo pipefail
-          if [ -n "$BASE_URL" ]; then echo "ANTHROPIC_BASE_URL=$BASE_URL" >> "$GITHUB_ENV"; fi
-          if [ -n "$MODEL" ]; then
-            {
-              echo "ANTHROPIC_MODEL=$MODEL"
-              echo "ANTHROPIC_DEFAULT_OPUS_MODEL=$MODEL"
-              echo "ANTHROPIC_DEFAULT_SONNET_MODEL=$MODEL"
-              echo "ANTHROPIC_DEFAULT_FABLE_MODEL=$MODEL"
-              echo "CLAUDE_CODE_SUBAGENT_MODEL=$MODEL"
-            } >> "$GITHUB_ENV"
+          if ! [[ "$OPENCODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::opencode-version must be an exact version like 1.19.6 (got '$OPENCODE_VERSION')."; exit 1
           fi
-          if [ -n "$SMALL" ]; then
-            {
-              echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=$SMALL"
-              echo "ANTHROPIC_SMALL_FAST_MODEL=$SMALL"
-            } >> "$GITHUB_ENV"
+          # Exact version, outside the workspace. npm (not bun) so the postinstall that links the
+          # platform binary runs; the platform packages are pinned to the same version.
+          npm install -g --prefix "$RUNNER_TEMP/opencode-cli" "opencode-ai@$OPENCODE_VERSION"
+          OPENCODE_BIN="$RUNNER_TEMP/opencode-cli/bin/opencode"
+          GOT=$("$OPENCODE_BIN" --version)
+          if [ "$GOT" != "$OPENCODE_VERSION" ]; then
+            echo "::error::installed OpenCode $GOT, expected $OPENCODE_VERSION."; exit 1
           fi
-          # Reasoning. Claude Code decides whether a model can think by pattern-matching the
-          # model ID against known Anthropic families, so a gateway slug lands in the "no
-          # reasoning" bucket and effort is silently ignored. Declaring capabilities per pinned
-          # tier opts the model back in. xhigh_effort IS in the default set because the default
-          # effort is xhigh — omit it and Claude Code silently clamps xhigh down to high, making
-          # the effort input a no-op. max_effort stays out: neither pinned model advertises it.
-          if [ -n "$CAPS" ]; then
-            if [ -n "$MODEL" ]; then
-              {
-                echo "ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES=$CAPS"
-                echo "ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES=$CAPS"
-                echo "ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES=$CAPS"
-              } >> "$GITHUB_ENV"
-            fi
-            if [ -n "$SMALL" ]; then
-              echo "ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES=$CAPS" >> "$GITHUB_ENV"
-            fi
-          fi
-          if [ -n "$EFFORT" ]; then
-            case "$EFFORT" in
-              low|medium|high|xhigh|max|auto) ;;
-              *) echo "::error::effort must be low|medium|high|xhigh|max|auto (got '$EFFORT')."; exit 1 ;;
-            esac
-            echo "CLAUDE_CODE_EFFORT_LEVEL=$EFFORT" >> "$GITHUB_ENV"
-          fi
+          export OPENCODE_BIN OPENCODE_HOME="$RUNNER_TEMP/opencode"
+          # Writes the isolated config, and fails here on a model or effort the pinned OpenCode would
+          # mishandle. Validates the values before they are written to GITHUB_ENV below.
+          bash "$ENGINE_DIR/opencode-setup.sh"
+          {
+            echo "OPENCODE_BIN=$OPENCODE_BIN"
+            echo "OPENCODE_HOME=$OPENCODE_HOME"
+            echo "AUDITOR_MODEL=$AUDITOR_MODEL"
+            echo "AUDITOR_EFFORT=$AUDITOR_EFFORT"
+          } >> "$GITHUB_ENV"
 
       - name: Build diff context
         env:
@@ -596,26 +525,21 @@ jobs:
           DIFF_EXCLUDE: ${{ inputs.diff-exclude }}
         run: bash "$ENGINE_DIR/build-context.sh"
 
-      - name: Run docs auditor (Claude Code CLI)
+      - name: Run docs auditor (OpenCode)
         id: audit
         # Step-level timeout, tighter than the job's. A JOB timeout is a cancellation: remaining
         # steps, including `always()` ones, are not reliably run — so a hung attempt would bypass
         # every rendering guarantee in Task 9 and go silent. A STEP timeout fails the step, leaving
-        # the render step to post the infra outcome.
+        # the render step to post the infra outcome. Each attempt is also capped at 9 minutes by
+        # opencode-auditor.sh, so two attempts fit inside it.
         timeout-minutes: 20
         env:
-          CLAUDE_VERSION: ${{ inputs.claude-code-version }}
           COMMIT_BODY_LINE_LENGTH: ${{ inputs.commit-body-line-length }}
           RANGE: ${{ needs.gate.outputs.range }}
           DIFF_EXCLUDE: ${{ inputs.diff-exclude }}
-          ANTHROPIC_AUTH_TOKEN: ${{ inputs.use-bearer-auth && secrets.MODEL_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ !inputs.use-bearer-auth && secrets.MODEL_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: |
           set -euo pipefail
-          # Install via npm (not bun) so the postinstall that fetches the native binary runs.
-          npm install -g --prefix "$RUNNER_TEMP/claude-cli" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
-          export PATH="$RUNNER_TEMP/claude-cli/bin:$PATH"
-          claude --version
           LINE_MAX="${COMMIT_BODY_LINE_LENGTH:-100}"
           if ! printf '%s' "$LINE_MAX" | grep -qE '^[1-9][0-9]*$'; then
             echo "::error::commit-body-line-length must be a positive integer (got '$LINE_MAX')."; exit 1
