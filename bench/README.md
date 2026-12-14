@@ -9,3 +9,15 @@ lives in a private `BENCH_HOME` outside this repo; the tooling refuses to write 
 ```bash
 cd bench && bun install && bun test
 ```
+
+## Trust boundaries
+
+- The auditor under test is treated as hostile. Host-side git calls, including the engine's own
+  calls inside `run-auditor.sh`, use a pristine copy of `.git` made before the agent starts, so
+  nothing the agent writes under `.git` (config, filters, hooks) is ever read on the host.
+- OpenRouter traffic goes through a loopback proxy. Harnesses get a per-run token, never the real
+  key, and the proxy relays only `POST` to the completion endpoints.
+- **`codex-sub` is the exception.** Codex on subscription billing needs your ChatGPT credentials
+  (`~/.codex/auth.json`) inside its container, and Codex runs with a shell and network access. Only
+  run `codex-sub` on repos whose content you trust, because a prompt injection in the audited diff
+  could read and send that token.

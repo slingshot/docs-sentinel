@@ -21,6 +21,9 @@ function inlineCost(tail: string): number | null {
 /** Per-run recording proxy in front of OpenRouter. Streams responses through unchanged, swaps in the
  *  real key (harnesses only ever see a per-run token), logs each generation id, and refuses new requests
  *  once observed spend passes the per-run cap. */
+/** Every path the five harnesses used across the full benchmark (proxy logs), and nothing else. */
+const RELAYED = new Set(["/api/v1/chat/completions", "/api/v1/messages", "/api/v1/messages/count_tokens", "/api/v1/responses"]);
+
 export async function startProxy(opts: { upstream: string; apiKey: string; logFile: string; maxRunUsd: number;
   hostname?: string }):
   Promise<{ port: number; hostname: string; token: string; stop(): Promise<void> }> {
@@ -39,11 +42,14 @@ export async function startProxy(opts: { upstream: string; apiKey: string; logFi
       if (!authorized(req)) return Response.json({ error: "bench proxy: missing per-run token" }, { status: 401 });
       if (observed > opts.maxRunUsd) return Response.json({ error: "bench per-run cap" }, { status: 402 });
       const url = new URL(req.url);
+      // Only completion calls carry the real key upstream: never account, key or credit endpoints.
+      if (req.method !== "POST" || !RELAYED.has(url.pathname))
+        return Response.json({ error: "bench proxy: endpoint not relayed" }, { status: 403 });
       const headers = new Headers();
       req.headers.forEach((v, k) => { if (!DROP_REQ.has(k.toLowerCase())) headers.set(k, v); });
       headers.set("authorization", `Bearer ${opts.apiKey}`);
       headers.set("accept-encoding", "identity");
-      const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+      const body = await req.arrayBuffer(); // only POSTs reach here
       const up = await fetch(opts.upstream + url.pathname + url.search, { method: req.method, headers, body });
       const resHeaders = new Headers();
       up.headers.forEach((v, k) => { if (!DROP_RES.has(k.toLowerCase())) resHeaders.set(k, v); });

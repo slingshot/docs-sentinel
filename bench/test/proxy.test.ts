@@ -77,7 +77,7 @@ test("reconcile sums total_cost from /generation, retrying 404s", async () => {
   const log = logFile();
   const p = await startProxy({ upstream: up.url, apiKey: "k", logFile: log, maxRunUsd: 100 });
   stops.push(p.stop);
-  await (await fetch(`http://127.0.0.1:${p.port}/x`, { method: "POST", body: "{}", headers: { "x-api-key": p.token } })).text();
+  await (await fetch(`http://127.0.0.1:${p.port}/api/v1/messages`, { method: "POST", body: "{}", headers: { "x-api-key": p.token } })).text();
   await Bun.sleep(20);
   const r = await reconcile(log, "k", { upstream: up.url, maxWaitMs: 5000, backoffMs: 10 });
   expect(r.costUsd).toBe(0.75);
@@ -89,7 +89,7 @@ test("reconcile marks the cost outstanding when /generation never resolves", asy
   const log = logFile();
   const p = await startProxy({ upstream: up.url, apiKey: "k", logFile: log, maxRunUsd: 100 });
   stops.push(p.stop);
-  await (await fetch(`http://127.0.0.1:${p.port}/x`, { method: "POST", body: "{}", headers: { "x-api-key": p.token } })).text();
+  await (await fetch(`http://127.0.0.1:${p.port}/api/v1/messages`, { method: "POST", body: "{}", headers: { "x-api-key": p.token } })).text();
   await Bun.sleep(20);
   const r = await reconcile(log, "k", { upstream: up.url, maxWaitMs: 50, backoffMs: 10 });
   expect(r.costUsd).toBe("outstanding");
@@ -102,4 +102,23 @@ test("reconcile ignores failed (non-2xx) responses: they carry no billable gener
   const r = await reconcile(log, "k", { upstream: up.url, maxWaitMs: 50, backoffMs: 10 });
   expect(r.costUsd).toBe(0);
   expect(up.seen.length).toBe(0);
+});
+
+test("relays only POSTs to the completion endpoints; anything else never reaches upstream with the real key", async () => {
+  const up = fakeUpstream();
+  const p = await startProxy({ upstream: up.url, apiKey: "real-key", logFile: logFile(), maxRunUsd: 100 });
+  stops.push(p.stop);
+  const h = { authorization: `Bearer ${p.token}` };
+  const base = `http://127.0.0.1:${p.port}`;
+  for (const [method, path] of [["GET", "/api/v1/credits"], ["GET", "/api/v1/keys"], ["POST", "/api/v1/keys"],
+    ["GET", "/api/v1/messages"], ["POST", "/api/v1/chat/completions/../../keys"]] as const) {
+    const res = await fetch(base + path, { method, headers: h, body: method === "POST" ? "{}" : undefined });
+    expect(res.status).toBe(403);
+  }
+  expect(up.seen.length).toBe(0);
+  for (const path of ["/api/v1/chat/completions", "/api/v1/messages", "/api/v1/messages/count_tokens", "/api/v1/responses"]) {
+    const res = await fetch(base + path, { method: "POST", headers: h, body: "{}" });
+    expect(res.status).toBe(200); await res.text();
+  }
+  expect(up.seen.length).toBe(4);
 });
