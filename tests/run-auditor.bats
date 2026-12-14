@@ -296,3 +296,16 @@ oc_runs() { ls "$RUNNER_TEMP"/opencode-events-*.jsonl 2>/dev/null | grep -c '' |
   [ "$status" -eq 0 ]
   [ "$(out degraded)" = "" ]
 }
+
+@test "a link whose path passes through a directory link and then .. is resolved physically, not textually" {
+  mkdir -p a/b && echo decoy > a/b/secret.txt          # what a textual `c/..` would find
+  echo SECRET > "$BATS_TEST_TMPDIR/secret.txt"           # the repo is $BATS_TEST_TMPDIR/repo
+  ln -s ../.. a/b/c                                    # resolves to the repo root: allowed on its own
+  ln -s a/b/c/../secret.txt x.md
+  [ "$(cat x.md)" = "SECRET" ]                           # the kernel really lands outside
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"x.md -> outside the repository"* ]]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+}

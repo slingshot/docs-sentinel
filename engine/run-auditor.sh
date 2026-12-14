@@ -106,13 +106,15 @@ resolve_link() {
     case "$t" in /*) p="$t" ;; *) p="$(dirname "$p")/$t" ;; esac
     n=$((n + 1)); [ "$n" -le 40 ] || return 1
   done
-  # Canonicalise: a directory as itself (its name may be `..`), anything else via its parent.
+  # Canonicalise: a directory as itself (its name may be `..`), anything else via its parent. `cd -P`
+  # is load-bearing: bash's default logical cd collapses `link/..` textually, while the kernel
+  # follows the link first, so `x -> a/b/c/../f` with `a/b/c -> ../..` would pass as a/b/f.
   if [ -d "$p" ]; then
-    (cd "$p" 2> /dev/null && pwd -P) || return 1
+    (cd -P "$p" 2> /dev/null && pwd -P) || return 1
     return 0
   fi
   [ -e "$p" ] || return 1
-  d=$(cd "$(dirname "$p")" 2> /dev/null && pwd -P) || return 1
+  d=$(cd -P "$(dirname "$p")" 2> /dev/null && pwd -P) || return 1
   printf '%s/%s' "$d" "$(basename "$p")"
 }
 
