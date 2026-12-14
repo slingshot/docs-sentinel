@@ -123,9 +123,9 @@ test("agent edits to .git/config and .git/info/attributes are undone before the 
   const fs = require("node:fs");
   const o = await runAudit({ sandbox: s.sb, promptPath: s.promptPath, claudeBin: bin, harnessEnv: {}, scope,
     headSha: s.r.headSha, outDir: s.outDir });
-  // The engine's own git calls inside run-auditor.sh share the agent's trust domain (the filter may
-  // fire there). What must hold: the bench's post-run calls use the pristine GIT_DIR, so capture is
-  // correct and the agent's .git is left as the agent left it, never "repaired" and then trusted.
+  // No host-side git call, including the engine's own inside run-auditor.sh, reads the agent's .git:
+  // a planted filter would otherwise run on the host, escaping a containerised agent.
+  expect(fs.existsSync(marker)).toBe(false);
   expect(o.retained.files).toEqual(["README.md"]);
   expect(fs.readFileSync(join(s.sb.worktree, ".git", "config"), "utf8")).toContain("filter");
 });
@@ -147,7 +147,7 @@ test("post-run git never reads the agent-writable .git: a symlinked config is no
   const o = await runAudit({ sandbox: s.sb, promptPath: s.promptPath, claudeBin: bin, harnessEnv: {}, scope,
     headSha: s.r.headSha, outDir: s.outDir });
   expect(require("node:fs").readFileSync(outside, "utf8")).toBe("do not touch\n");
-  // Breaking .git breaks the engine's own git calls: an execution failure, which ships nothing.
-  expect(o.degraded).toBe("execution");
-  expect(o.retained.files).toEqual([]);
+  // The engine's git calls use the pristine GIT_DIR too, so a sabotaged .git does not derail the run.
+  expect(o.degraded).toBe("");
+  expect(o.retained.files).toEqual(["README.md"]);
 });

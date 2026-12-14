@@ -1,5 +1,5 @@
-import { cpSync, mkdtempSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, cpSync, mkdtempSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import type { Sandbox } from "./sandbox";
@@ -98,9 +98,18 @@ export async function runAudit(opts: {
   cpSync(join(wt, ".git"), pristine, { recursive: true, verbatimSymlinks: true });
   const pristineHead = readFileSync(join(pristine, "HEAD"), "utf8");
 
+  // The engine's own git calls (rev-parse, diff, reset/clean between attempts) also use the pristine
+  // GIT_DIR: a filter or diff driver the agent plants in its .git would otherwise run on the host,
+  // which for a containerised agent is an escape. The harness itself still sees its own .git: the
+  // wrapper drops GIT_DIR/GIT_WORK_TREE before exec, and lives outside anything an agent can reach.
+  const harnessBin = join(dirname(pristine), "harness");
+  writeFileSync(harnessBin, `#!/usr/bin/env bash\nexec env -u GIT_DIR -u GIT_WORK_TREE ${JSON.stringify(opts.claudeBin)} "$@"\n`);
+  chmodSync(harnessBin, 0o755);
+  const engineEnv: Env = { ...env, GIT_DIR: pristine, GIT_WORK_TREE: wt, CLAUDE_BIN: harnessBin };
+
   const t0 = Date.now();
   // Own process group, so the wall cap kills the harness and every child it spawned, not just bash.
-  const proc = spawn("bash", [join(engineDir(), "run-auditor.sh")], { cwd: wt, env, detached: true,
+  const proc = spawn("bash", [join(engineDir(), "run-auditor.sh")], { cwd: wt, env: engineEnv, detached: true,
     stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "", stderr = "", timedOut = false;
   proc.stdout!.on("data", (d) => { stdout += d; });
