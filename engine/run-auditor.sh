@@ -119,7 +119,9 @@ resolve_link() {
 }
 
 escaping=()
-while IFS= read -r link; do
+# NUL-delimited throughout: a file name may contain a newline, and splitting on it would check (or
+# delete) the wrong paths.
+while IFS= read -r -d '' link; do
   if ! target=$(resolve_link "$link"); then
     escaping+=("$link (unresolvable)")
     continue
@@ -129,13 +131,13 @@ while IFS= read -r link; do
     "$ROOT/"*) ;;
     *) escaping+=("$link -> outside the repository") ;;
   esac
-done < <(find . -path ./.git -prune -o -type l -print)
+done < <(find . -path ./.git -prune -o -type l -print0)
 
 # A nested `.git` (file or directory) makes git treat that subtree as another repository and run
 # ITS config, e.g. core.fsmonitor, on the next `git diff`. The checkout never has one, so refuse it
 # up front, and again after every attempt (below) before any git command runs.
-nested_git() { find . -path ./.git -prune -o -name .git -print; }
-while IFS= read -r g; do escaping+=("$g (nested git repository)"); done < <(nested_git)
+nested_git() { find . -path ./.git -prune -o -name .git -print0; }
+while IFS= read -r -d '' g; do escaping+=("$g (nested git repository)"); done < <(nested_git)
 
 if [ "${#escaping[@]}" -gt 0 ]; then
   listing=$(printf '%s; ' "${escaping[@]}" | cut -c1-250)
@@ -169,9 +171,11 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   STREAMS+=("$STREAM")
 
   # Nested repositories first (removed with rm, no git involved), then top-level .git tampering.
-  tampered=$(nested_git | tr '\n' ' ')
+  tampered=$(nested_git | tr '\0\n' '  ')
   if [ -n "$tampered" ]; then
-    nested_git | while IFS= read -r g; do rm -rf "$g"; done
+    while IFS= read -r -d '' g; do
+      case "$g" in ./*) rm -rf -- "$g" ;; esac
+    done < <(nested_git)
     tampered="nested git repository: $tampered"
   elif ! tampered=$(git_unchanged); then
     tampered=$(printf '%s' "$tampered" | tr '\n' ' ')

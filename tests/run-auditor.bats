@@ -343,3 +343,25 @@ plant_nested_payload() {
   [[ "$output" == *"./vendor/lib/.git (nested git repository)"* ]]
   [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
 }
+
+@test "a symlink whose name contains a newline is still checked as one path" {
+  # Split on the newline, both halves (./docs and README.md) are real in-repo paths that would pass.
+  mkdir -p docs
+  ln -s "$BATS_TEST_TMPDIR" "$(printf 'docs\nREADME.md')"
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"outside the repository"* ]]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+}
+
+@test "a nested .git under a newline-named directory is removed without touching paths outside" {
+  victim="$BATS_TEST_TMPDIR/victim"; mkdir -p "$victim/.git"
+  make_auditor '
+    d=$(printf "a\n%s" "'"$victim"'"); mkdir -p "$d/.git"
+    '"$(declare -f emit_ok_stream)"'; emit_ok_stream'
+  run_auditor
+  [ "$status" -eq 1 ]
+  [ -d "$victim/.git" ] || { echo "deleted a path outside the repository"; return 1; }
+  [ -z "$(find . -path ./.git -prune -o -name .git -print)" ]
+}
