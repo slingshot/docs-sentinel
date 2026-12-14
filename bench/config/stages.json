@@ -1,0 +1,23 @@
+{
+  "G1": [
+    { "cases": ["toy", "toy-forbidden"], "harnesses": ["claude-code", "opencode", "pi", "codex", "mini-swe"], "models": ["glm-5.3-flash"], "trials": 1 },
+    { "cases": ["toy"], "harnesses": ["codex-sub"], "models": ["gpt-6.2-sol"], "trials": 1 }
+  ],
+  "G2": [
+    { "cases": ["__G2_CASE__"], "harnesses": ["claude-code", "opencode", "pi", "codex", "mini-swe"], "models": ["glm-5.3-flash"], "trials": 1 },
+    { "cases": ["__G2_CASE__"], "harnesses": ["claude-code"], "models": ["sonnet-5.5", "glm-5.4"], "trials": 1 }
+  ],
+  "A": [
+    { "cases": ["__A_CASES__"], "harnesses": ["claude-code", "opencode", "pi", "codex", "mini-swe"], "models": ["glm-5.3-flash", "haiku-5.5", "mimo-v2.6-flash-mopd"], "trials": 1 },
+    { "cases": ["__A_CASES__"], "harnesses": ["codex-sub"], "models": ["gpt-6.2-sol"], "trials": 1 }
+  ],
+  "B": [
+    { "cases": ["__B_CASES__"], "harnesses": ["claude-code"], "models": ["glm-5.3-flash", "glm-5.4", "mimo-v2.6-flash-mopd", "haiku-5.5", "sonnet-5.5"], "trials": 2 },
+    { "cases": ["__B_CASES__"], "harnesses": ["__SECOND_HARNESS__"], "models": ["glm-5.3-flash", "glm-5.4", "mimo-v2.6-flash-mopd", "haiku-5.5", "sonnet-5.5"], "trials": 1 },
+    { "cases": ["__B_CASES__"], "harnesses": ["codex-sub"], "models": ["gpt-6.2-sol"], "trials": 1 }
+  ],
+  "C": [
+    { "cases": ["__B_CASES__"], "harnesses": ["codex"], "models": ["glm-5.3-flash"], "trials": 1 }
+  ],
+  "_cut_order": "if the B dry-run projection exceeds $90: drop sonnet-5.5 and glm-5.4 from the second-harness block, then set claude-code trials to 1"
+}
