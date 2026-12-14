@@ -309,3 +309,37 @@ oc_runs() { ls "$RUNNER_TEMP"/opencode-events-*.jsonl 2>/dev/null | grep -c '' |
   [[ "$output" == *"x.md -> outside the repository"* ]]
   [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
 }
+
+# ─── Nested repositories: git runs a nested repo's own config (core.fsmonitor) on `git diff` ─────
+
+plant_nested_payload() {
+  marker="$BATS_TEST_TMPDIR/nested-fsmonitor-ran"
+  # A ready-made git dir committed as ordinary files, and a gitlink for it to attach to.
+  git init -q "$BATS_TEST_TMPDIR/donor" && cp -R "$BATS_TEST_TMPDIR/donor/.git" docs-payload
+  printf '[core]\n\tfsmonitor = touch %s\n' "$marker" >> docs-payload/config
+  git add -A
+  git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),docs/sub"
+  git commit -qm "planted payload"
+  git commit -q --allow-empty -m "change"
+}
+
+@test "a nested .git created during the run is removed before any git command, and the step fails" {
+  plant_nested_payload
+  make_auditor '
+    mkdir -p docs/sub && printf "gitdir: ../../docs-payload\n" > docs/sub/.git
+    '"$(declare -f emit_ok_stream)"'; emit_ok_stream'
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"nested git repository: ./docs/sub/.git"* ]]
+  [ ! -e docs/sub/.git ]
+  [ ! -e "$marker" ] || { echo "nested fsmonitor ran"; return 1; }
+}
+
+@test "a nested .git present before the run stops it before any model call" {
+  mkdir -p vendor/lib && git init -q vendor/lib
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"./vendor/lib/.git (nested git repository)"* ]]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+}

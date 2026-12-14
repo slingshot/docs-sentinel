@@ -138,3 +138,10 @@ cfg() { jq -r "$1" "$CFG"; }
   AUDITOR_MODEL='z-ai/"x"' run_setup
   [ "$status" -eq 1 ]
 }
+
+@test "the written config is read-only, and setup can run again over it" {
+  run_setup
+  [ ! -w "$CFG" ]
+  run_setup
+  [ "$status" -eq 0 ]
+}

@@ -39,6 +39,7 @@ if ! [[ "$AUDITOR_EFFORT" =~ ^[a-z0-9_-]*$ ]]; then
   err "effort must be a plain variant name like 'high' (got '$AUDITOR_EFFORT')."
 fi
 
+if [ -e "$OPENCODE_HOME" ]; then chmod -R u+w "$OPENCODE_HOME"; fi
 rm -rf "$OPENCODE_HOME"
 mkdir -p "$OPENCODE_HOME"/{home,config,data,cache,state}
 
@@ -80,6 +81,9 @@ jq -n \
   }
   + (if $base == "" then {} else {provider: {openrouter: {options: {baseURL: $base}}}} end)' \
   > "$OPENCODE_HOME/opencode.json"
+
+# Nothing after setup may change the config, and OpenCode reads it at every start, retries included.
+chmod a-w "$OPENCODE_HOME/opencode.json"
 
 # The catalog lists one "<provider>/<id>" header line followed by that model's JSON. A placeholder key
 # makes OpenRouter visible to the listing; nothing here talks to the network.

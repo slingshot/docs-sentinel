@@ -131,12 +131,18 @@ while IFS= read -r link; do
   esac
 done < <(find . -path ./.git -prune -o -type l -print)
 
+# A nested `.git` (file or directory) makes git treat that subtree as another repository and run
+# ITS config, e.g. core.fsmonitor, on the next `git diff`. The checkout never has one, so refuse it
+# up front, and again after every attempt (below) before any git command runs.
+nested_git() { find . -path ./.git -prune -o -name .git -print; }
+while IFS= read -r g; do escaping+=("$g (nested git repository)"); done < <(nested_git)
+
 if [ "${#escaping[@]}" -gt 0 ]; then
   listing=$(printf '%s; ' "${escaping[@]}" | cut -c1-250)
-  echo "::error::Refusing to run the auditor: symlink(s) point outside the repository or into .git: ${listing}"
+  echo "::error::Refusing to run the auditor: symlink(s) leaving the repository or nested git repositories: ${listing}"
   {
     echo "degraded=execution"
-    echo "degraded_reason=symlink(s) point outside the repository or into .git: ${listing}"
+    echo "degraded_reason=symlink(s) leaving the repository or nested git repositories: ${listing}"
     echo "summary_path=$SUMMARY_OUT"
   } >> "$GITHUB_OUTPUT"
   : > "$SUMMARY_OUT"
@@ -162,8 +168,18 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   set -e
   STREAMS+=("$STREAM")
 
-  if ! tampered=$(git_unchanged); then
+  # Nested repositories first (removed with rm, no git involved), then top-level .git tampering.
+  tampered=$(nested_git | tr '\n' ' ')
+  if [ -n "$tampered" ]; then
+    nested_git | while IFS= read -r g; do rm -rf "$g"; done
+    tampered="nested git repository: $tampered"
+  elif ! tampered=$(git_unchanged); then
     tampered=$(printf '%s' "$tampered" | tr '\n' ' ')
+  else
+    tampered=""
+  fi
+
+  if [ -n "$tampered" ]; then
     git_restore
     reset_tree
     echo "::error::The auditor modified git metadata (${tampered}). .git was restored and every edit discarded; not retrying."
