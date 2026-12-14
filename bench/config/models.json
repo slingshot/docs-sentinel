@@ -1,0 +1,112 @@
+{
+  "glm-5.3-flash": {
+    "slug": "z-ai/glm-5.3-flash",
+    "route": "openrouter",
+    "priceUsdPerM": {
+      "in": 0.105,
+      "out": 0.34,
+      "cacheRead": 0.02
+    },
+    "effort": {
+      "claude-code": "xhigh",
+      "opencode": "high",
+      "pi": "xhigh",
+      "codex": "high",
+      "mini-swe": "high"
+    },
+    "limits": {
+      "context": 1048576,
+      "maxOutput": 65536
+    }
+  },
+  "glm-5.4": {
+    "slug": "z-ai/glm-5.4",
+    "route": "openrouter",
+    "priceUsdPerM": {
+      "in": 1.4,
+      "out": 4.4,
+      "cacheRead": 0.26
+    },
+    "effort": {
+      "claude-code": "xhigh",
+      "opencode": "high",
+      "pi": "xhigh",
+      "codex": "high",
+      "mini-swe": "high"
+    },
+    "limits": {
+      "context": 1048576,
+      "maxOutput": 65536
+    }
+  },
+  "mimo-v2.6-flash-mopd": {
+    "slug": "xiaomi/mimo-v2.6-flash-mopd",
+    "route": "openrouter",
+    "priceUsdPerM": {
+      "in": 0.5,
+      "out": 1.0,
+      "cacheRead": 0.05
+    },
+    "effort": {},
+    "limits": {
+      "context": 1048576,
+      "maxOutput": 32768
+    }
+  },
+  "haiku-5.5": {
+    "slug": "anthropic/claude-haiku-5.5",
+    "route": "openrouter",
+    "priceUsdPerM": {
+      "in": 0.1,
+      "out": 0.5,
+      "cacheRead": 0.01
+    },
+    "effort": {
+      "claude-code": "xhigh",
+      "opencode": "high",
+      "pi": "xhigh",
+      "codex": "high",
+      "mini-swe": "high"
+    },
+    "limits": {
+      "context": 1000000,
+      "maxOutput": 65536
+    }
+  },
+  "sonnet-5.5": {
+    "slug": "anthropic/claude-sonnet-5.5",
+    "route": "openrouter",
+    "priceUsdPerM": {
+      "in": 2.0,
+      "out": 10.0,
+      "cacheRead": 0.1
+    },
+    "effort": {
+      "claude-code": "xhigh",
+      "opencode": "high",
+      "pi": "xhigh",
+      "codex": "high",
+      "mini-swe": "high"
+    },
+    "limits": {
+      "context": 1000000,
+      "maxOutput": 65536
+    }
+  },
+  "gpt-6.2-sol": {
+    "slug": "gpt-6.2-sol",
+    "route": "codex-subscription",
+    "priceUsdPerM": {
+      "in": 2.0,
+      "out": 10.0,
+      "cacheRead": 0.1
+    },
+    "effort": {
+      "codex": "xhigh"
+    },
+    "limits": {
+      "context": 1000000,
+      "maxOutput": 65536
+    }
+  }
+}
