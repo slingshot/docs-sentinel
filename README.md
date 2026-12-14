@@ -179,7 +179,11 @@ Mechanical checks back these settings up rather than trusting them:
 - A run counts as complete only if OpenCode exits cleanly, reports no error, and its last step
   finished normally. A response cut off at the output limit counts as a failed run, so its edits
   are discarded.
-- [`engine/run-auditor.sh`](engine/run-auditor.sh) fingerprints `.git` before each attempt. If the
+- The file tools check the path they are given, not where a symlink points. So before any model
+  call, [`engine/run-auditor.sh`](engine/run-auditor.sh) refuses to run if a symlink in the
+  repository points outside it, into `.git`, or nowhere. Links within the repository, such as
+  `CLAUDE.md` → `AGENTS.md`, are fine.
+- `run-auditor.sh` also fingerprints `.git` before each attempt. If the
   auditor changed git metadata, `.git` is restored before any git command reads it, and the job
   fails.
 - [`engine/guardrail.sh`](engine/guardrail.sh) enforces your allowlist and churn budgets, and
@@ -197,6 +201,7 @@ Mechanical checks back these settings up rather than trusting them:
 | Auditor edited files outside the allowlist or exceeded the churn budget | Sticky comment: **inconclusive**. Every edit is reverted; the job also fails so the PR can't merge unreviewed. |
 | Doc fixes were produced but could not be committed to the branch | Sticky comment: **inconclusive**. Nothing was pushed, so review the run log directly. |
 | Setup failed before the audit (including a `model` or `effort` the pinned OpenCode does not support) | Sticky comment: could not run |
+| A symlink in the repository points outside it or into `.git` | Sticky comment: could not run. No model call is made. |
 | Auditor modified git metadata | Sticky comment: could not run. `.git` is restored, every edit is discarded, and the job fails. |
 
 docs-sentinel never reports "no drift" unless the audit actually completed and produced a summary
