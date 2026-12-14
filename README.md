@@ -23,7 +23,8 @@ any documentation the change made inaccurate, and fixes it — surgically.
 - 🔧 **On a PR** — doc fixes are committed straight to the PR branch, and one sticky status comment
   reports the result: drift found and fixed, or "no drift" (never silence, never comment spam).
 - 🔁 **On a push to your default branch** — it maintains a single rolling **docs-sync PR**
-  (dependabot-style: one fixed branch, always rebased, accumulates un-merged fixes).
+  (dependabot-style: one fixed branch, always rebased, accumulates un-merged fixes). Closing that PR
+  without merging ends the accumulation: later pushes audit only their own commits.
 - 🚦 **A gate runs first** — you never pay for model calls on docs-only, test-only, or
   lockfile-only changes.
 - 🛡️ **A guardrail runs after** — the auditor's edits must stay inside YOUR doc allowlist and under
