@@ -10,6 +10,14 @@ lives in a private `BENCH_HOME` outside this repo; the tooling refuses to write 
 cd bench && bun install && bun test
 ```
 
+## Harnesses
+
+`opencode`, the harness production ships, runs through the production engine path itself
+(`engine/opencode-setup.sh` and `engine/opencode-auditor.sh`), so a bench run measures exactly what the
+workflow runs. Only the endpoint differs: the recording proxy below. Every other harness runs through
+`shims/`. Stage `P` re-runs the production harness and model on the Stage B cases, to check parity
+after engine changes.
+
 ## Trust boundaries
 
 - The auditor under test is treated as hostile. Host-side git calls, including the engine's own

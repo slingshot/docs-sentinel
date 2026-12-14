@@ -44,7 +44,7 @@ export const dockerAdapters: Record<string, Adapter> = {
         ...(model.effort.codex ? [`model_reasoning_effort = "${model.effort.codex}"`] : []),
         `[model_providers.bench]`, `name = "bench"`, `base_url = "${inContainer(proxy.url)}/api/v1"`,
         `env_key = "OPENROUTER_API_KEY"`, `wire_api = "responses"`, ``].join("\n"));
-      return { claudeBin: join(SHIM, "codex"), preamble: SHELL_PREAMBLE("Finish with your final message."),
+      return { auditorBin: join(SHIM, "codex"), preamble: SHELL_PREAMBLE("Finish with your final message."),
         env: { BENCH_IMAGE: IMAGE, BENCH_CODEX_HOME: home, OPENROUTER_API_KEY: proxy.token, BENCH_MODEL: model.slug } };
     },
   },
@@ -59,7 +59,7 @@ export const dockerAdapters: Record<string, Adapter> = {
       copyFileSync(auth, join(home, "auth.json")); // only the credentials, never the user's config
       writeFileSync(join(home, "config.toml"), [`model = "${model.slug}"`,
         ...(model.effort.codex ? [`model_reasoning_effort = "${model.effort.codex}"`] : []), ``].join("\n"));
-      return { claudeBin: join(SHIM, "codex"), preamble: SHELL_PREAMBLE("Finish with your final message."),
+      return { auditorBin: join(SHIM, "codex"), preamble: SHELL_PREAMBLE("Finish with your final message."),
         env: { BENCH_IMAGE: IMAGE, BENCH_CODEX_HOME: home, BENCH_MODEL: model.slug, BENCH_ROUTE: "codex-subscription" } };
     },
   },
@@ -69,7 +69,7 @@ export const dockerAdapters: Record<string, Adapter> = {
     async prepare(_sb, model: ModelCfg, proxy: ProxyRef | null) {
       if (!proxy) throw new Error("mini-swe runs only through the proxy");
       await buildImage();
-      return { claudeBin: join(SHIM, "mini-swe"),
+      return { auditorBin: join(SHIM, "mini-swe"),
         preamble: SHELL_PREAMBLE("To finish, submit your complete final message in ONE command, exactly like this " +
           "(the text after the first line is your submission; nothing else counts):\n" +
           "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && cat <<'EOF'\n<your complete final message>\nEOF"),

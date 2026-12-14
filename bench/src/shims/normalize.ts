@@ -2,7 +2,8 @@
  *  engine scripts (classify-run.sh, extract-summary.sh) read: one assistant event per text message and
  *  exactly one terminal result event. Thinking and tool calls are dropped by type, never by text. */
 
-export type HarnessId = "opencode" | "pi" | "codex" | "mini-swe";
+// OpenCode is not here: it runs through the production engine/opencode-auditor.sh.
+export type HarnessId = "pi" | "codex" | "mini-swe";
 
 function parse(raw: string): any[] {
   const out: any[] = [];
@@ -18,8 +19,6 @@ function parse(raw: string): any[] {
 export function extractTexts(harness: HarnessId, raw: string): string[] {
   const ev = parse(raw);
   switch (harness) {
-    case "opencode":
-      return ev.filter((e) => e.type === "text" && typeof e.part?.text === "string").map((e) => e.part.text);
     case "pi":
       return ev.filter((e) => e.type === "message_end" && e.message?.role === "assistant")
         .map((e) => (e.message.content ?? []).filter((c: any) => c?.type === "text").map((c: any) => c.text).join("\n\n"))
@@ -45,8 +44,6 @@ export function completed(harness: HarnessId, raw: string, exitCode: number): bo
     }
     case "codex":
       return ev.some((e) => e.type === "turn.completed") && !ev.some((e) => e.type === "turn.failed" || e.type === "error");
-    case "opencode":
-      return !ev.some((e) => e.type === "error");
     case "mini-swe":
       return ev.some((e) => e.type === "submission");
   }

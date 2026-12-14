@@ -102,7 +102,7 @@ async function runOneReal(stage: string, e: Entry, runId: string, apiKey: string
     const prep = await adapters[e.harness].prepare(sb, m, proxy ? { url: `http://127.0.0.1:${proxy.port}`, token: proxy.token } : null);
     const promptPath = join(runDir, "prompt.md");
     writeFileSync(promptPath, renderPrompt(c, prep.preamble));
-    const o = await runAudit({ sandbox: sb, promptPath, claudeBin: prep.claudeBin, harnessEnv: prep.env, scope: c.scope,
+    const o = await runAudit({ sandbox: sb, promptPath, auditorBin: prep.auditorBin, harnessEnv: prep.env, scope: c.scope,
       headSha: c.headSha, outDir });
     await proxy?.stop();
 
@@ -156,7 +156,9 @@ export function expand(spec: StageSpec, sel: Record<string, string | string[]> =
   return out;
 }
 
-const REQUIRED: Record<string, string[]> = { G1: ["G0"], G2: ["G0", "G1"], A: ["G0", "G1", "G2", "G3"], B: ["G0", "G1", "G2", "G3"], C: ["G0", "G1", "G2", "G3"] };
+const REQUIRED: Record<string, string[]> = { G1: ["G0"], G2: ["G0", "G1"], A: ["G0", "G1", "G2", "G3"], B: ["G0", "G1", "G2", "G3"], C: ["G0", "G1", "G2", "G3"],
+  // P: production parity. The shipped harness and model, through the production engine path, on the B cases.
+  P: ["G0"] };
 
 export function gateOpts() {
   const bench = join(import.meta.dir, "..");

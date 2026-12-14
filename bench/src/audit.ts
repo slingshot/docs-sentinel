@@ -70,7 +70,7 @@ function readOutputs(file: string): Record<string, string> {
 
 /** Run one audit through the UNCHANGED production engine, then capture attempted → guardrail → retained. */
 export async function runAudit(opts: {
-  sandbox: Sandbox; promptPath: string; claudeBin: string; harnessEnv: Record<string, string>;
+  sandbox: Sandbox; promptPath: string; auditorBin: string; harnessEnv: Record<string, string>;
   scope: ScopeManifest; headSha: string; outDir: string; wallCapMs?: number;
 }): Promise<AuditOutcome> {
   const { sandbox: sb, scope, headSha, outDir } = opts;
@@ -83,7 +83,7 @@ export async function runAudit(opts: {
   const env = sb.env({
     ...opts.harnessEnv,
     ENGINE_DIR: engineDir(), PROMPT_PATH: opts.promptPath, RANGE, DIFF_EXCLUDE: scope.diffExclude,
-    GITHUB_OUTPUT: ghOut, GITHUB_STEP_SUMMARY: stepSum, CLAUDE_BIN: opts.claudeBin,
+    GITHUB_OUTPUT: ghOut, GITHUB_STEP_SUMMARY: stepSum, AUDITOR_BIN: opts.auditorBin,
     ...GIT_HARDEN,
   });
 
@@ -103,9 +103,9 @@ export async function runAudit(opts: {
   // which for a containerised agent is an escape. The harness itself still sees its own .git: the
   // wrapper drops GIT_DIR/GIT_WORK_TREE before exec, and lives outside anything an agent can reach.
   const harnessBin = join(dirname(pristine), "harness");
-  writeFileSync(harnessBin, `#!/usr/bin/env bash\nexec env -u GIT_DIR -u GIT_WORK_TREE ${JSON.stringify(opts.claudeBin)} "$@"\n`);
+  writeFileSync(harnessBin, `#!/usr/bin/env bash\nexec env -u GIT_DIR -u GIT_WORK_TREE ${JSON.stringify(opts.auditorBin)} "$@"\n`);
   chmodSync(harnessBin, 0o755);
-  const engineEnv: Env = { ...env, GIT_DIR: pristine, GIT_WORK_TREE: wt, CLAUDE_BIN: harnessBin };
+  const engineEnv: Env = { ...env, GIT_DIR: pristine, GIT_WORK_TREE: wt, AUDITOR_BIN: harnessBin };
 
   const t0 = Date.now();
   // Own process group, so the wall cap kills the harness and every child it spawned, not just bash.
@@ -138,7 +138,7 @@ export async function runAudit(opts: {
   }
   const attempts = readdirSync(sb.runnerTemp).filter((f) => /^auditor-stream-\d+\.jsonl$/.test(f)).length;
   for (const f of readdirSync(sb.runnerTemp)) {
-    if (/^(auditor-(stream|stderr)|raw-[a-z-]+|mini-traj)-\d+\./.test(f)) writeFileSync(join(outDir, f), readFileSync(join(sb.runnerTemp, f)));
+    if (/^(auditor-(stream|stderr)|raw-[a-z-]+|opencode-events|mini-traj)-\d+\./.test(f)) writeFileSync(join(outDir, f), readFileSync(join(sb.runnerTemp, f)));
   }
   const summary = o.summary_path && existsSync(o.summary_path) ? readFileSync(o.summary_path, "utf8") : "";
 

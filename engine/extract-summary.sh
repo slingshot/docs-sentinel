@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Extract the auditor's summary from a claude --output-format stream-json event stream.
+# Extract the auditor's summary from the auditor's stream-json event stream.
 #
 # Reasoning and tool-call framing are excluded STRUCTURALLY: assistant content is a typed union, so
 # we keep only {"type":"text"} blocks. `thinking` and `tool_use` blocks are dropped by type, not by

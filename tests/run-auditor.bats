@@ -22,20 +22,20 @@ setup() {
   export RANGE="HEAD~1...HEAD"
   export PROMPT_PATH="$BATS_TEST_TMPDIR/prompt.md"
   echo "audit the change" > "$PROMPT_PATH"
-  export CLAUDE_BIN="$BATS_TEST_TMPDIR/bin/fake-claude"
+  export AUDITOR_BIN="$BATS_TEST_TMPDIR/bin/fake-auditor"
   export ATTEMPT_LOG="$BATS_TEST_TMPDIR/attempts.log"
   : > "$ATTEMPT_LOG"
 }
 
-# Build a stub `claude`. $1 is a shell snippet run per attempt; it may inspect $attempt_no.
-make_claude() {
-  cat > "$CLAUDE_BIN" <<STUB
+# Build a stub auditor binary (the AUDITOR_BIN contract: `-p <prompt>` in, stream-json out). $1 is a shell snippet run per attempt; it may inspect $attempt_no.
+make_auditor() {
+  cat > "$AUDITOR_BIN" <<STUB
 #!/usr/bin/env bash
 echo x >> "$ATTEMPT_LOG"
 attempt_no=\$(grep -c '' "$ATTEMPT_LOG")
 $1
 STUB
-  chmod +x "$CLAUDE_BIN"
+  chmod +x "$AUDITOR_BIN"
 }
 
 emit_ok_stream() {
@@ -49,7 +49,7 @@ run_auditor() { run env bash "$SCRIPT"; }
 out() { grep "^$1=" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
 
 @test "clean first attempt -> not degraded, one invocation" {
-  make_claude "$(declare -f emit_ok_stream); emit_ok_stream"
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
   run_auditor
   [ "$status" -eq 0 ]
   [ "$(out degraded)" = "" ]
@@ -57,7 +57,7 @@ out() { grep "^$1=" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
 }
 
 @test "hygiene failure retries once then degrades, keeping edits" {
-  make_claude '
+  make_auditor '
     echo "edited" > README.md
     printf "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"garbage with <invoke tags\"}]}}\n"
     printf "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}\n"'
@@ -69,7 +69,7 @@ out() { grep "^$1=" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
 }
 
 @test "execution failure discards edits and resets the tree" {
-  make_claude '
+  make_auditor '
     echo "half-written" > README.md
     printf "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"partial\"}]}}\n"'
   run_auditor
@@ -80,14 +80,14 @@ out() { grep "^$1=" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
 }
 
 @test "non-zero exit is an execution failure" {
-  make_claude 'exit 3'
+  make_auditor 'exit 3'
   run_auditor
   [ "$status" -eq 0 ]
   [ "$(out degraded)" = "execution" ]
 }
 
 @test "tree and context file are reset between attempts" {
-  make_claude '
+  make_auditor '
     if [ "$attempt_no" -eq 1 ]; then
       echo "poisoned" > .docs-sentinel-context.md
       echo "attempt1" > README.md
@@ -109,15 +109,145 @@ out() { grep "^$1=" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
 }
 
 @test "the credential never appears in argv" {
-  make_claude 'printf "%s\n" "$@" > '"$BATS_TEST_TMPDIR"'/argv.txt
+  make_auditor 'printf "%s\n" "$@" > '"$BATS_TEST_TMPDIR"'/argv.txt
     '"$(declare -f emit_ok_stream)"'; emit_ok_stream'
-  ANTHROPIC_AUTH_TOKEN="sk-super-secret" run_auditor
+  OPENROUTER_API_KEY="sk-super-secret" run_auditor
   [ "$status" -eq 0 ]
   ! grep -q "sk-super-secret" "$BATS_TEST_TMPDIR/argv.txt"
 }
 
 @test "degraded_reason is a single line" {
-  make_claude 'exit 3'
+  make_auditor 'exit 3'
   run_auditor
   [ "$(out degraded_reason | grep -c '')" -eq 1 ]
+}
+
+@test "the prompt reaches the auditor as -p <prompt>" {
+  make_auditor 'printf "%s\n" "$@" > '"$BATS_TEST_TMPDIR"'/argv.txt
+    '"$(declare -f emit_ok_stream)"'; emit_ok_stream'
+  run_auditor
+  [ "$(sed -n 1p "$BATS_TEST_TMPDIR/argv.txt")" = "-p" ]
+  [ "$(sed -n 2p "$BATS_TEST_TMPDIR/argv.txt")" = "audit the change" ]
+}
+
+@test "usage across attempts lands in the step summary" {
+  make_auditor '
+    printf "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"bad <tool_use\"}]}}\n"
+    printf "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":100,\"output_tokens\":7}}\n"'
+  run_auditor
+  [ "$(out degraded)" = "hygiene" ]
+  grep -q "Usage: 2 attempt(s), 200 input / 14 output tokens, ~\$0.02" "$GITHUB_STEP_SUMMARY"
+}
+
+# ─── The default auditor: the real opencode-auditor.sh driving a stub OpenCode ───────────────────
+
+use_opencode() {
+  unset AUDITOR_BIN                                  # fall back to the engine default
+  export OPENCODE_BIN="$BATS_TEST_DIRNAME/fake-opencode"
+  export AUDITOR_MODEL="z-ai/glm-5.3-flash" AUDITOR_EFFORT="high" OPENROUTER_API_KEY="sk-or-test"
+  export FAKE_OC_MODE="$1"
+  bash "$ENGINE/opencode-setup.sh" > /dev/null
+}
+oc_runs() { ls "$RUNNER_TEMP"/opencode-events-*.jsonl 2>/dev/null | grep -c '' || true; }
+
+@test "opencode: success keeps the edit and the summary" {
+  use_opencode edit_ok
+  run_auditor
+  [ "$status" -eq 0 ]
+  [ "$(out degraded)" = "" ]
+  [ "$(oc_runs)" -eq 1 ]
+  grep -q "readme v2" README.md
+  grep -q "^Subject: docs: sync documentation with code changes" "$(out summary_path)"
+  grep -q "Usage: 1 attempt(s), 2000 input / 200 output tokens" "$GITHUB_STEP_SUMMARY"
+}
+
+@test "opencode: an error event is an execution failure; edits are discarded after the retry" {
+  use_opencode error_event
+  run_auditor
+  [ "$status" -eq 0 ]
+  [ "$(out degraded)" = "execution" ]
+  [[ "$(out degraded_reason)" == *"APIError 500: upstream exploded"* ]]
+  [ "$(oc_runs)" -eq 2 ]
+  [ -z "$(git status --porcelain)" ]
+  grep -q "readme v1" README.md
+}
+
+@test "opencode: a non-zero exit is an execution failure; edits are discarded" {
+  use_opencode exit3
+  run_auditor
+  [ "$(out degraded)" = "execution" ]
+  [[ "$(out degraded_reason)" == *"exited with status 3"* ]]
+  [ -z "$(git status --porcelain)" ]
+}
+
+@test "opencode: a truncated event stream is an execution failure; edits are discarded" {
+  use_opencode truncated
+  run_auditor
+  [ "$(out degraded)" = "execution" ]
+  [[ "$(out degraded_reason)" == *"truncated"* ]]
+  [ -z "$(git status --porcelain)" ]
+}
+
+@test "opencode: hitting the output limit is an execution failure, not a hygiene one" {
+  use_opencode length
+  run_auditor
+  [ "$(out degraded)" = "execution" ]
+  [ -z "$(git status --porcelain)" ]
+}
+
+@test "opencode: a completed run with unusable prose is a hygiene failure; edits are kept" {
+  use_opencode hygiene
+  run_auditor
+  [ "$status" -eq 0 ]
+  [ "$(out degraded)" = "hygiene" ]
+  [ "$(oc_runs)" -eq 2 ]
+  grep -q "edited" README.md
+}
+
+# ─── .git integrity: whatever the auditor binary allows, tampered git metadata never reaches git ──
+
+@test "a planted core.fsmonitor never runs: .git is restored before any git command, step fails" {
+  marker="$BATS_TEST_TMPDIR/fsmonitor-ran"
+  make_auditor '
+    printf "[core]\n\tfsmonitor = touch '"$marker"'\n" >> .git/config
+    echo "edited" > README.md
+    '"$(declare -f emit_ok_stream)"'; emit_ok_stream'
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::The auditor modified git metadata"* ]]
+  [ "$(out degraded)" = "execution" ]
+  [[ "$(out degraded_reason)" == *".git/config"* ]]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 1 ]             # no retry
+  ! grep -q fsmonitor .git/config || return 1           # restored
+  [ ! -e "$marker" ] || { echo "fsmonitor command ran"; return 1; }
+  grep -q "readme v1" README.md                          # edits discarded
+}
+
+@test "a planted hook is removed and the step fails" {
+  make_auditor '
+    printf "#!/bin/sh\nexit 0\n" > .git/hooks/pre-commit
+    '"$(declare -f emit_ok_stream)"'; emit_ok_stream'
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$(out degraded_reason)" == *".git/hooks/pre-commit"* ]]
+  [ ! -e .git/hooks/pre-commit ]
+}
+
+@test "a moved ref is detected and put back" {
+  make_auditor '
+    git rev-parse HEAD~1 > .git/refs/heads/main
+    '"$(declare -f emit_ok_stream)"'; emit_ok_stream'
+  before=$(git rev-parse HEAD)
+  run_auditor
+  [ "$status" -eq 1 ]
+  [ "$(git rev-parse HEAD)" = "$before" ]
+}
+
+@test "OpenCode's own .git/opencode project-id file is not tampering" {
+  make_auditor '
+    echo "proj_123" > .git/opencode
+    '"$(declare -f emit_ok_stream)"'; emit_ok_stream'
+  run_auditor
+  [ "$status" -eq 0 ]
+  [ "$(out degraded)" = "" ]
 }

@@ -13,9 +13,11 @@
 #   PROMPT_PATH   (required)  assembled prompt file
 #   RANGE         (required)  diff range, forwarded to build-context.sh on retry
 #   GITHUB_OUTPUT (required)  step-output file
-#   CLAUDE_BIN    (optional)  default `claude` — overridden in tests
-#   ALLOWED_TOOLS (optional)  default `Read,Edit,Grep,Glob`. No Bash: `git diff --output=<path>`
-#                             is a file-write primitive that would defeat the guardrail.
+#   AUDITOR_BIN   (optional)  default $ENGINE_DIR/opencode-auditor.sh — overridden in tests and the
+#                             bench. Contract: `$AUDITOR_BIN -p <prompt>` edits the working tree and
+#                             prints stream-json (assistant text events + one terminal result event).
+#                             Which tools the auditor gets is the binary's business; the default
+#                             gives it read/glob/grep/edit and no shell (see opencode-setup.sh).
 #   MAX_ATTEMPTS  (optional)  default 2
 #   DIFF_EXCLUDE, RUNNER_TEMP, GITHUB_STEP_SUMMARY (optional)
 #
@@ -27,8 +29,7 @@ set -euo pipefail
 : "${RANGE:?RANGE not set}"
 : "${GITHUB_OUTPUT:?GITHUB_OUTPUT not set}"
 
-CLAUDE_BIN="${CLAUDE_BIN:-claude}"
-ALLOWED_TOOLS="${ALLOWED_TOOLS:-Read,Edit,Grep,Glob}"
+AUDITOR_BIN="${AUDITOR_BIN:-$ENGINE_DIR/opencode-auditor.sh}"
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-2}"
 TMP="${RUNNER_TEMP:-/tmp}"
 SUMMARY_OUT="$TMP/auditor-summary.md"
@@ -42,9 +43,57 @@ reset_tree() {
   git clean -qfd
 }
 
+# ─── .git integrity ──────────────────────────────────────────────────────────────────────────────
+# The auditor edits files, and git reads executable settings from .git: core.fsmonitor runs on the
+# next `git diff`, filter drivers on `git add`, hooks on `git commit`. The auditor binary is meant to
+# refuse .git (opencode-setup.sh denies it), but this check does not trust that: it fingerprints .git
+# before each attempt and compares right after, BEFORE any git command runs on the result. On a
+# mismatch .git is restored from a tar snapshot (no git involved) and the step fails without retry.
+# Excluded: objects/ (content-addressed; a stray object is inert unless a ref, which IS checked,
+# points at it), `opencode` (OpenCode's own project-id file) and `index`, which read-only commands
+# like `git status` rewrite; whatever it stages still has to pass guardrail.sh's diff against HEAD.
+GIT_SNAP="$TMP/git-guard.tar"
+if command -v sha256sum > /dev/null 2>&1; then HASH=(sha256sum); else HASH=(shasum -a 256); fi
+
+git_manifest() {
+  local f
+  find .git \( -path .git/objects -o -path .git/opencode -o -path .git/index \) -prune -o \( -type f -o -type l \) -print \
+    | LC_ALL=C sort | while IFS= read -r f; do
+      if [ -L "$f" ]; then
+        printf 'L %s -> %s\n' "$f" "$(readlink "$f")"
+      else
+        printf 'F %s %s\n' "$f" "$("${HASH[@]}" < "$f" | cut -d' ' -f1)"
+      fi
+    done
+}
+
+git_snapshot() {
+  tar -cf "$GIT_SNAP" --exclude=.git/objects .git
+  git_manifest > "$GIT_SNAP.manifest"
+}
+
+# Prints the changed paths and returns 1 when .git differs from the snapshot.
+git_unchanged() {
+  local now
+  now=$(git_manifest)
+  if [ "$now" = "$(cat "$GIT_SNAP.manifest")" ]; then return 0; fi
+  diff <(cat "$GIT_SNAP.manifest") <(printf '%s\n' "$now") | grep '^[<>]' | awk '{print $3}' | sort -u | head -20
+  return 1
+}
+
+git_restore() {
+  if [ -d .git ] && [ ! -L .git ]; then
+    find .git -mindepth 1 -maxdepth 1 ! -name objects -exec rm -rf {} +
+  else
+    rm -rf .git
+  fi
+  tar -xf "$GIT_SNAP"
+}
+
 degraded=""
 degraded_reason=""
 attempt=1
+STREAMS=()
 
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   STREAM="$TMP/auditor-stream-$attempt.jsonl"
@@ -53,17 +102,29 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   reason=""
 
   echo "--- Auditor attempt $attempt/$MAX_ATTEMPTS ---"
+  git_snapshot
   set +e
-  "$CLAUDE_BIN" -p "$(cat "$PROMPT_PATH")" \
-    --allowed-tools "$ALLOWED_TOOLS" \
-    --permission-mode acceptEdits \
-    --output-format stream-json \
-    --verbose > "$STREAM" 2> "$ERRLOG"
+  "$AUDITOR_BIN" -p "$(cat "$PROMPT_PATH")" > "$STREAM" 2> "$ERRLOG"
   rc=$?
   set -e
+  STREAMS+=("$STREAM")
+
+  if ! tampered=$(git_unchanged); then
+    tampered=$(printf '%s' "$tampered" | tr '\n' ' ')
+    git_restore
+    reset_tree
+    echo "::error::The auditor modified git metadata (${tampered}). .git was restored and every edit discarded; not retrying."
+    {
+      echo "degraded=execution"
+      echo "degraded_reason=auditor modified git metadata: $(printf '%s' "$tampered" | cut -c1-200)"
+      echo "summary_path=$SUMMARY_OUT"
+    } >> "$GITHUB_OUTPUT"
+    : > "$SUMMARY_OUT"
+    exit 1
+  fi
 
   if [ "$rc" -ne 0 ]; then
-    class="execution"; reason="claude exited with status $rc"
+    class="execution"; reason="auditor exited with status $rc"
   elif ! detail=$(STREAM_PATH="$STREAM" bash "$ENGINE_DIR/classify-run.sh"); then
     class="execution"; reason="$detail"
   elif ! summary=$(STREAM_PATH="$STREAM" bash "$ENGINE_DIR/extract-summary.sh" 2>&1); then
@@ -124,5 +185,11 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     else
       echo "**Audit inconclusive** (\`$degraded\`): $degraded_reason"
     fi
+    # Usage across every attempt, from the terminal result events (absent fields count as zero).
+    # Informational only: a stream too broken to parse simply reports less.
+    jq -Rr 'fromjson? | select(type == "object" and .type == "result")' "${STREAMS[@]}" 2>/dev/null \
+      | jq -sr 'if length == 0 then empty else
+          "Usage: \(length) attempt(s), \(map(.usage.input_tokens // 0) | add) input / \(map(.usage.output_tokens // 0) | add) output tokens, ~$\(map(.total_cost_usd // 0) | add * 10000 | round / 10000) (harness estimate)."
+        end' || true
   } >> "$GITHUB_STEP_SUMMARY"
 fi
