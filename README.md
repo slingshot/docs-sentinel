@@ -86,7 +86,7 @@ documentation rule you enforce, the exact docs in scope, and what to cross-check
 
 | Secret | Required | What it is |
 |---|---|---|
-| `MODEL_API_KEY` | Yes* | An [OpenRouter](https://openrouter.ai) API key. *Until set, the workflow no-ops gracefully — safe to merge the caller first. |
+| `MODEL_API_KEY` | Yes* | An [OpenRouter](https://openrouter.ai) API key, or a [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) API key with `provider: vercel`. *Until set, the workflow no-ops gracefully — safe to merge the caller first. |
 | `SYNC_PR_TOKEN` | Recommended | A PAT or GitHub App token used to open the rolling docs-sync PR so your CI runs on it. Without it, the PR opens via `GITHUB_TOKEN` and its checks won't auto-trigger. |
 
 That's it. Open a PR that changes code a doc describes, and watch the sticky comment appear.
@@ -108,10 +108,11 @@ All inputs are optional.
 | `sync-branch` | `docs/sync` | Fixed branch for the rolling docs-sync PR |
 | `runner` | `ubuntu-latest` | Runner label for all jobs |
 | `opencode-version` | `1.19.6` | Exact `opencode-ai` npm version the auditor runs on |
-| `model` | `z-ai/glm-5.3-flash` | OpenRouter model slug; must be in the pinned OpenCode's model catalog |
+| `provider` | `openrouter` | Where model calls go: `openrouter`, or `vercel` for the Vercel AI Gateway |
+| `model` | GLM 5.3 Flash | The provider's model slug; must be in the pinned OpenCode's catalog for that provider. Empty means `z-ai/glm-5.3-flash` on OpenRouter and `zai/glm-5.3-flash` on the gateway |
 | `effort` | `high` | Reasoning effort, as a variant the model declares (GLM 5.3 Flash: `low`\|`high`\|`max`); empty = the model's default |
 
-The default model is pinned to a concrete version rather than one of OpenRouter's `~…-latest`
+The default model is pinned to a concrete version rather than a floating `~…-latest` alias
 floating aliases, so a given workflow SHA always audits with the same model and an upstream rebuild
 cannot change the auditor's behaviour under you.
 
@@ -119,8 +120,25 @@ OpenCode's model catalog ships inside the pinned binary (it is never fetched at 
 model declares the effort values it supports. OpenCode silently drops an effort the model does not
 declare, so docs-sentinel checks `model` and `effort` against that catalog before the audit and fails
 the job with the valid values listed. To use a model released after the pinned OpenCode, raise
-`opencode-version` too. Anthropic models work through OpenRouter like any other (for example
+`opencode-version` too. Anthropic models work through either provider like any other (for example
 `anthropic/claude-haiku-5.5`).
+
+### Using the Vercel AI Gateway
+
+Set `provider: vercel` and store an AI Gateway API key as `MODEL_API_KEY`:
+
+```yaml
+    uses: slingshot/docs-sentinel/.github/workflows/audit.yml@v2
+    secrets:
+      MODEL_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+    with:
+      provider: vercel
+```
+
+Gateway model slugs follow the gateway's own naming, which is not always OpenRouter's: GLM 5.3 Flash
+is `zai/glm-5.3-flash` there. Leave `model` empty to get it. The usage line in the step summary is
+OpenCode's estimate from the list prices in its catalog; your gateway dashboard has the billed amount.
+The benchmark numbers below were measured through OpenRouter.
 
 ## Why OpenCode
 
@@ -141,7 +159,8 @@ did, and it used about half the input tokens per audit.
 
 Change `@v1` to `@v2`. Then remove `claude-code-version`, `anthropic-base-url`, `small-model`,
 `model-capabilities` and `use-bearer-auth` from your `with:` block; v2 rejects them as unknown
-inputs. `MODEL_API_KEY` must be an OpenRouter key: there is no Anthropic-native path in v2. If you
+inputs. `MODEL_API_KEY` must be an OpenRouter key, or a Vercel AI Gateway key with
+`provider: vercel`: there is no Anthropic-native path in v2. If you
 set `effort: xhigh`, change it to `high`, because GLM 5.3 Flash has no `xhigh` variant in OpenCode.
 The `v1` tag keeps the Claude Code auditor and is not changed.
 

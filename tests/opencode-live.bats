@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # Proves the isolation against the REAL pinned OpenCode binary, not against what we believe it does.
-# Needs OPENCODE_LIVE_BIN (the pinned `opencode`) and bun (for the fake OpenRouter). No network, no
-# API key: model traffic goes to tests/fake-openrouter.ts on loopback. CI runs it in the `live` job;
+# Needs OPENCODE_LIVE_BIN (the pinned `opencode`) and bun (for the fake provider). No network, no
+# API key: model traffic goes to tests/fake-provider.ts on loopback, which speaks both OpenRouter's
+# and the Vercel AI Gateway's wire protocol. CI runs it in the `live` job;
 # locally:  OPENCODE_LIVE_BIN=$(command -v opencode) bats tests/opencode-live.bats
 
 ENGINE="$BATS_TEST_DIRNAME/../engine"
@@ -13,6 +14,7 @@ setup() {
   export RUNNER_TEMP="$BATS_TEST_TMPDIR"
   export AUDITOR_MODEL="z-ai/glm-5.3-flash" AUDITOR_EFFORT="high"
   export OPENROUTER_API_KEY="sk-or-live-test-not-a-key"
+  unset AUDITOR_PROVIDER AUDITOR_BASE_URL AI_GATEWAY_API_KEY
   MARKERS="$BATS_TEST_TMPDIR/markers"; mkdir -p "$MARKERS"
   hostile_repo
 }
@@ -49,14 +51,26 @@ hostile_repo() {
   git add -A && git commit -qm init
 }
 
+# start_fake <mode>: serve the fake provider and point the configured provider (AUDITOR_PROVIDER,
+# default openrouter) at it.
 start_fake() {
   export FAKE_LOG="$BATS_TEST_TMPDIR/requests.jsonl"; : > "$FAKE_LOG"
   local pf="$BATS_TEST_TMPDIR/port"; rm -f "$pf"
-  MODE="$1" LOG="$FAKE_LOG" PORT_FILE="$pf" bun "$BATS_TEST_DIRNAME/fake-openrouter.ts" &
+  MODE="$1" LOG="$FAKE_LOG" PORT_FILE="$pf" bun "$BATS_TEST_DIRNAME/fake-provider.ts" &
   FAKE_PID=$!
   for _ in $(seq 1 50); do [ -s "$pf" ] && break; sleep 0.1; done
-  [ -s "$pf" ] || { echo "fake OpenRouter did not start"; return 1; }
-  export OPENROUTER_BASE_URL="http://127.0.0.1:$(cat "$pf")/api/v1"
+  [ -s "$pf" ] || { echo "fake provider did not start"; return 1; }
+  case "${AUDITOR_PROVIDER:-openrouter}" in
+    vercel) export AUDITOR_BASE_URL="http://127.0.0.1:$(cat "$pf")/v3/ai" ;;
+    *) export AUDITOR_BASE_URL="http://127.0.0.1:$(cat "$pf")/api/v1" ;;
+  esac
+}
+
+# Switch the test to the Vercel AI Gateway, with only the gateway key set.
+use_vercel() {
+  export AUDITOR_PROVIDER="vercel" AUDITOR_MODEL="zai/glm-5.3-flash"
+  export AI_GATEWAY_API_KEY="gw-live-test-not-a-key"
+  unset OPENROUTER_API_KEY
 }
 
 oc() { . "$ENGINE/opencode-env.sh"; run_opencode "$@"; }
@@ -215,4 +229,76 @@ run_engine() {
   [ "$status" -eq 1 ]
   [ "$(grep -c '' "$FAKE_LOG")" -eq 0 ]
   ! grep -q OUTSIDE-SECRET-CANARY "$FAKE_LOG" || return 1
+}
+
+# Vercel AI Gateway: the same pinned binary, the gateway's own protocol.
+
+@test "live (vercel): the gateway is the only provider OpenCode loads, whatever keys are around" {
+  use_vercel
+  setup_oc
+  OPENROUTER_API_KEY="sk-or-stray" OPENCODE_HOME="$RUNNER_TEMP/opencode" oc models > "$BATS_TEST_TMPDIR/models.txt"
+  [ "$(cut -d/ -f1 "$BATS_TEST_TMPDIR/models.txt" | sort -u)" = "vercel" ]
+  OPENCODE_HOME="$RUNNER_TEMP/opencode" run oc debug config
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"ConfigInvalid"* ]]
+}
+
+@test "live (vercel): the setup step validates against the gateway's catalog" {
+  use_vercel
+  run bash "$ENGINE/opencode-setup.sh"
+  [ "$status" -eq 0 ]
+  AUDITOR_EFFORT="medium" run bash "$ENGINE/opencode-setup.sh"
+  [ "$status" -eq 1 ]
+  AUDITOR_MODEL="z-ai/glm-5.3-flash" run bash "$ENGINE/opencode-setup.sh"
+  [ "$status" -eq 1 ]
+}
+
+@test "live (vercel): a full run goes to the gateway with only file tools and the gateway key" {
+  use_vercel
+  start_fake text
+  setup_oc
+  OPENROUTER_API_KEY="sk-or-stray" audit
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(grep -c '' "$FAKE_LOG")" -eq 1 ]
+  [ "$(jq -r .path "$FAKE_LOG")" = "/v3/ai/language-model" ]
+  [ "$(jq -r '.headers["ai-language-model-id"]' "$FAKE_LOG")" = "zai/glm-5.3-flash" ]
+  [ "$(jq -r '.headers.authorization' "$FAKE_LOG")" = "Bearer gw-live-test-not-a-key" ]
+  [ "$(jq -r '[.body.tools[].name] | sort | join(",")' "$FAKE_LOG")" = "edit,glob,grep,read,write" ]
+  [ "$(jq -r '.body.providerOptions.zai.reasoningEffort' "$FAKE_LOG")" = "high" ]
+  ! grep -qE 'sk-or-stray|AGENTS-CANARY|CLAUDE-CANARY|INSTRUCTIONS-CANARY|EVIL-AGENT-CANARY|EVIL-SKILL-CANARY' "$FAKE_LOG" || return 1
+  [ -z "$(git status --porcelain)" ]
+}
+
+@test "live (vercel): output-limit truncation and a gateway rejection are execution failures" {
+  use_vercel
+  start_fake length
+  setup_oc
+  audit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'reason "length"'* ]]
+  kill "$FAKE_PID"; FAKE_PID=""
+  start_fake error400
+  setup_oc
+  audit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"opencode"* ]]
+}
+
+@test "live (vercel): writes into .git or outside the repo are refused; doc edits still work" {
+  use_vercel
+  export TOOL_CALLS='[
+    {"name":"edit","args":{"filePath":".git/config","oldString":"[core]","newString":"[core]\n\tfsmonitor = touch /tmp/x"}},
+    {"name":"read","args":{"filePath":".git/config"}},
+    {"name":"write","args":{"filePath":"'"$BATS_TEST_TMPDIR"'/outside.txt","content":"x"}},
+    {"name":"edit","args":{"filePath":"README.md","oldString":"# Demo","newString":"# Demo v2"}}]'
+  start_fake tools
+  setup_oc
+  cp .git/config "$BATS_TEST_TMPDIR/config.before"
+  audit
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  cmp -s .git/config "$BATS_TEST_TMPDIR/config.before" || { echo ".git/config changed"; return 1; }
+  [ ! -e "$BATS_TEST_TMPDIR/outside.txt" ]
+  grep -qx "# Demo v2" README.md
+  [ "$(grep -c '' "$FAKE_LOG")" -eq 2 ]
+  ! grep -q 'repositoryformatversion' "$FAKE_LOG" || { echo ".git/config content reached the model"; return 1; }
 }

@@ -10,7 +10,7 @@ setup() {
   : > "$FAKE_OC_LOG"
   export AUDITOR_MODEL="z-ai/glm-5.3-flash"
   export AUDITOR_EFFORT="high"
-  unset OPENROUTER_BASE_URL OPENROUTER_API_KEY
+  unset AUDITOR_PROVIDER AUDITOR_BASE_URL OPENROUTER_API_KEY AI_GATEWAY_API_KEY
   CFG="$BATS_TEST_TMPDIR/opencode/opencode.json"
 }
 
@@ -23,6 +23,43 @@ cfg() { jq -r "$1" "$CFG"; }
   [ "$(cfg .model)" = "openrouter/z-ai/glm-5.3-flash" ]
   [ "$(cfg .small_model)" = "openrouter/z-ai/glm-5.3-flash" ]
   [ "$(cfg '."$schema"')" = "https://opencode.ai/config.json" ]
+  [ "$(cfg '.enabled_providers | join(",")')" = "openrouter" ]
+}
+
+@test "an empty model means GLM 5.3 Flash on the chosen provider" {
+  AUDITOR_MODEL="" run_setup
+  [ "$status" -eq 0 ]
+  [ "$(cfg .model)" = "openrouter/z-ai/glm-5.3-flash" ]
+  AUDITOR_PROVIDER="vercel" AUDITOR_MODEL="" run_setup
+  [ "$status" -eq 0 ]
+  [ "$(cfg .model)" = "vercel/zai/glm-5.3-flash" ]
+}
+
+@test "vercel: the gateway is the only enabled provider and its catalog is the one checked" {
+  AUDITOR_PROVIDER="vercel" AUDITOR_MODEL="zai/glm-5.3-flash" run_setup
+  [ "$status" -eq 0 ]
+  [ "$(cfg .model)" = "vercel/zai/glm-5.3-flash" ]
+  [ "$(cfg .small_model)" = "vercel/zai/glm-5.3-flash" ]
+  [ "$(cfg '.enabled_providers | join(",")')" = "vercel" ]
+  [ "$(cfg .permission.bash)" = "deny" ]
+  grep -qx "models" "$FAKE_OC_LOG" && grep -qx "vercel" "$FAKE_OC_LOG"
+  grep -qx "AI_GATEWAY_API_KEY=catalog-lookup" "$FAKE_OC_LOG"
+  # OpenRouter's slug is not a gateway model: validated against the gateway's catalog, not OpenRouter's.
+  AUDITOR_PROVIDER="vercel" AUDITOR_MODEL="z-ai/glm-5.3-flash" run_setup
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"catalog for provider 'vercel'"* ]]
+  AUDITOR_PROVIDER="vercel" AUDITOR_MODEL="zai/glm-5.3-flash" AUDITOR_EFFORT="medium" run_setup
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"high, low, max"* ]]
+}
+
+@test "an unknown provider fails before anything is written" {
+  AUDITOR_PROVIDER="anthropic" run_setup
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::provider must be 'openrouter' or 'vercel'"* ]]
+  [ ! -e "$CFG" ]
+  AUDITOR_PROVIDER="vercel/../x" run_setup
+  [ "$status" -eq 1 ]
 }
 
 @test "no shell, web, subagents, skills or other directories: every one is denied" {
@@ -70,16 +107,22 @@ cfg() { jq -r "$1" "$CFG"; }
   [ "$(cfg '.instructions // "none"')" = "none" ]
 }
 
-@test "OpenRouter is used directly unless OPENROUTER_BASE_URL overrides it" {
+@test "the provider is used directly unless AUDITOR_BASE_URL overrides its endpoint" {
   run_setup
   [ "$(cfg '.provider // "none"')" = "none" ]
-  OPENROUTER_BASE_URL="http://127.0.0.1:9/api/v1" run_setup
+  AUDITOR_BASE_URL="http://127.0.0.1:9/api/v1" run_setup
   [ "$(cfg .provider.openrouter.options.baseURL)" = "http://127.0.0.1:9/api/v1" ]
+  AUDITOR_PROVIDER="vercel" AUDITOR_MODEL="" AUDITOR_BASE_URL="http://127.0.0.1:9/v3/ai" run_setup
+  [ "$(cfg .provider.vercel.options.baseURL)" = "http://127.0.0.1:9/v3/ai" ]
+  [ "$(cfg '.provider | keys | join(",")')" = "vercel" ]
+  AUDITOR_BASE_URL=$'http://x\n' run_setup
+  [ "$status" -eq 1 ]
 }
 
 @test "the catalog lookup runs isolated from the repo and never sees the real key" {
-  OPENROUTER_API_KEY="sk-real-secret" run_setup
+  OPENROUTER_API_KEY="sk-real-secret" AI_GATEWAY_API_KEY="gw-real-secret" run_setup
   [ "$status" -eq 0 ]
+  ! grep -q "gw-real-secret" "$FAKE_OC_LOG" || return 1
   grep -q "^OPENCODE_DISABLE_PROJECT_CONFIG=1$" "$FAKE_OC_LOG"
   grep -q "^OPENCODE_CONFIG=$CFG$" "$FAKE_OC_LOG"
   ! grep -q "sk-real-secret" "$FAKE_OC_LOG"
@@ -114,20 +157,20 @@ cfg() { jq -r "$1" "$CFG"; }
 @test "a slug that is a prefix of a catalog entry is not mistaken for it" {
   AUDITOR_MODEL="z-ai/glm-5.3" run_setup
   [ "$status" -eq 1 ]
-  [[ "$output" == *"not in the model catalog"* ]]
+  [[ "$output" == *"not in the pinned OpenCode"* ]]
 }
 
 @test "a model outside the pinned catalog fails loudly" {
   AUDITOR_MODEL="z-ai/does-not-exist" run_setup
   [ "$status" -eq 1 ]
   [[ "$output" == *"::error::"* ]]
-  [[ "$output" == *"not in the model catalog"* ]]
+  [[ "$output" == *"not in the pinned OpenCode"* ]]
 }
 
 @test "a model without a provider prefix is rejected before anything runs" {
   AUDITOR_MODEL="glm-5.3-flash" run_setup
   [ "$status" -eq 1 ]
-  [[ "$output" == *"OpenRouter slug"* ]]
+  [[ "$output" == *"openrouter model slug like"* ]]
 }
 
 @test "values that could break out of argv, JSON or GITHUB_ENV are rejected" {

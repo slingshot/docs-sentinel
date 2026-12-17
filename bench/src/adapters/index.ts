@@ -70,7 +70,7 @@ export const adapters: Record<string, Adapter> = {
       const env: Record<string, string> = {
         AUDITOR_MODEL: model.slug, AUDITOR_EFFORT: model.effort.opencode ?? "",
         OPENCODE_BIN: toolsBin("opencode"), OPENCODE_HOME: join(sb.home, "opencode"),
-        OPENROUTER_BASE_URL: `${proxy.url}/api/v1`, OPENROUTER_API_KEY: proxy.token,
+        AUDITOR_PROVIDER: "openrouter", AUDITOR_BASE_URL: `${proxy.url}/api/v1`, OPENROUTER_API_KEY: proxy.token,
       };
       const r = spawnSync("bash", [join(ENGINE, "opencode-setup.sh")], { env: sb.env(env), encoding: "utf8" });
       if (r.status !== 0) throw new Error(`opencode-setup.sh failed: ${r.stdout}${r.stderr}`);

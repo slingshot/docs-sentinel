@@ -1,6 +1,7 @@
 # Copy this file to .github/workflows/docs-sentinel.yml in your repo, then:
 #   1. Create .github/docs-sentinel/policy.md (see examples/policy.md).
-#   2. Add the MODEL_API_KEY repo secret (an OpenRouter API key).
+#   2. Add the MODEL_API_KEY repo secret (an OpenRouter API key, or a Vercel AI Gateway
+#      key together with `provider: vercel` below).
 #   3. (Recommended) Add SYNC_PR_TOKEN — a PAT or GitHub App token — so the rolling
 #      docs-sync PR on your default branch triggers your CI. Without it the PR still
 #      opens via GITHUB_TOKEN, but its checks won't auto-run.
@@ -27,3 +28,5 @@ jobs:
     with:
       # The ONLY paths the auditor may edit (anchored ERE). Tune to your doc layout.
       allowlist-regex: '^(AGENTS\.md|CLAUDE\.md|README\.md|docs/.*|.*/README\.md)$'
+      # Route model calls through the Vercel AI Gateway instead of OpenRouter:
+      # provider: vercel

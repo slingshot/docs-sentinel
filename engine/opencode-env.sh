@@ -13,6 +13,20 @@
 #   OPENCODE_HOME (required)  isolated directory holding opencode.json and OpenCode's XDG state
 #   OPENCODE_BIN  (optional)  default `opencode`
 
+# The model providers the auditor supports, as OpenCode names them, and the variable each one reads
+# its API key from. Adding one here is not enough: setup also needs its default model.
+#   openrouter  OpenRouter                 OPENROUTER_API_KEY
+#   vercel      Vercel AI Gateway          AI_GATEWAY_API_KEY
+# shellcheck disable=SC2034  # used by the scripts that source this file
+PROVIDER_KEY_VARS=(OPENROUTER_API_KEY AI_GATEWAY_API_KEY)
+provider_key_var() {
+  case "${1:-}" in
+    openrouter) echo OPENROUTER_API_KEY ;;
+    vercel) echo AI_GATEWAY_API_KEY ;;
+    *) return 1 ;;
+  esac
+}
+
 # opencode_cmd: set OPENCODE_CMD to the command prefix that runs OpenCode inside the isolated
 # environment. An array (not a function) so callers can put `timeout` in front of it: `env` execs
 # OpenCode, so the process a timeout signals IS OpenCode, never a wrapper shell it would outlive.

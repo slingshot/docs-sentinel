@@ -67,10 +67,13 @@ Notes:
 - The defaults (budgets 15 files / 800 lines, lockfile skip list, `docs/sync` branch, GLM 5.3 Flash via
   OpenRouter) are sensible — only add `with:` keys the survey justifies. Full inputs table:
   [README → Inputs](https://github.com/slingshot/docs-sentinel#inputs).
-- The auditor is OpenCode and always talks to OpenRouter; there is no Anthropic-native path. To
-  change models, set `model` to an OpenRouter slug (Anthropic models included, e.g.
-  `anthropic/claude-haiku-5.5`) and `effort` to a variant that model declares, or `''`. A
-  combination the pinned OpenCode does not support fails the job with the valid values listed.
+- The auditor is OpenCode and talks to OpenRouter, or to the Vercel AI Gateway with
+  `provider: vercel` (then `MODEL_API_KEY` is an AI Gateway key); there is no Anthropic-native path.
+  Use the gateway only if the user asks for it or the org already uses it. To change models, set
+  `model` to a slug of that provider (Anthropic models included, e.g. `anthropic/claude-haiku-5.5`;
+  gateway slugs can differ from OpenRouter's, e.g. `zai/glm-5.3-flash`) and `effort` to a variant
+  that model declares, or `''`. A combination the pinned OpenCode does not support fails the job
+  with the valid values listed.
 - If the repo already calls `audit.yml@v1`, follow
   [README → Upgrading from v1](https://github.com/slingshot/docs-sentinel#upgrading-from-v1).
 - The sync commit auto-matches your repo's commit convention (commitlint, commit templates,
@@ -121,7 +124,7 @@ The workflow no-ops gracefully until secrets exist, so the files are safe to mer
 the human to run:
 
 ```bash
-gh secret set MODEL_API_KEY --repo <owner>/<repo>   # an OpenRouter API key (openrouter.ai)
+gh secret set MODEL_API_KEY --repo <owner>/<repo>   # an OpenRouter API key, or an AI Gateway key with provider: vercel
 gh secret set SYNC_PR_TOKEN --repo <owner>/<repo>   # optional but recommended: a fine-grained PAT
                                                     # (contents + pull-requests: write) so the
                                                     # docs-sync PR triggers their CI

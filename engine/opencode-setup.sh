@@ -9,13 +9,16 @@
 # instead of surfacing as an "inconclusive" audit.
 #
 # Env contract:
-#   AUDITOR_MODEL       (required)  OpenRouter model slug, e.g. z-ai/glm-5.3-flash
-#   AUDITOR_EFFORT      (optional)  OpenCode variant (reasoning effort); empty = the model's default
-#   OPENCODE_HOME       (optional)  default $RUNNER_TEMP/opencode
-#   OPENCODE_BIN        (optional)  default `opencode`
-#   OPENROUTER_BASE_URL (optional)  override the OpenRouter endpoint (tests and the bench's proxy)
-#   RUNNER_TEMP         (optional)  default /tmp
+#   AUDITOR_PROVIDER  (optional)  openrouter (default) or vercel (Vercel AI Gateway)
+#   AUDITOR_MODEL     (optional)  the provider's model slug; empty = GLM 5.3 Flash on that provider
+#                                 (z-ai/glm-5.3-flash on OpenRouter, zai/glm-5.3-flash on the gateway)
+#   AUDITOR_EFFORT    (optional)  OpenCode variant (reasoning effort); empty = the model's default
+#   AUDITOR_BASE_URL  (optional)  override the provider's endpoint (tests and the bench's proxy)
+#   OPENCODE_HOME     (optional)  default $RUNNER_TEMP/opencode
+#   OPENCODE_BIN      (optional)  default `opencode`
+#   RUNNER_TEMP       (optional)  default /tmp
 #
+# The provider and model end up in opencode.json, which is what opencode-auditor.sh runs with.
 # Never needs the API key: the catalog lookup is offline.
 set -euo pipefail
 
@@ -23,17 +26,27 @@ ENGINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=engine/opencode-env.sh
 . "$ENGINE_DIR/opencode-env.sh"
 
-: "${AUDITOR_MODEL:?AUDITOR_MODEL (OpenRouter model slug) not set}"
-AUDITOR_EFFORT="${AUDITOR_EFFORT:-}"
-export OPENCODE_HOME="${OPENCODE_HOME:-${RUNNER_TEMP:-/tmp}/opencode}"
-OPENROUTER_BASE_URL="${OPENROUTER_BASE_URL:-}"
-
 err() { echo "::error::$1" >&2; exit 1; }
+
+PROVIDER="${AUDITOR_PROVIDER:-openrouter}"
+case "$PROVIDER" in
+  openrouter) DEFAULT_MODEL="z-ai/glm-5.3-flash" ;;
+  vercel) DEFAULT_MODEL="zai/glm-5.3-flash" ;;
+  *) err "provider must be 'openrouter' or 'vercel' (got '$PROVIDER')." ;;
+esac
+KEY_VAR=$(provider_key_var "$PROVIDER")
+AUDITOR_MODEL="${AUDITOR_MODEL:-$DEFAULT_MODEL}"
+AUDITOR_EFFORT="${AUDITOR_EFFORT:-}"
+AUDITOR_BASE_URL="${AUDITOR_BASE_URL:-}"
+export OPENCODE_HOME="${OPENCODE_HOME:-${RUNNER_TEMP:-/tmp}/opencode}"
 
 # Character whitelists: these values end up in argv, JSON and $GITHUB_ENV, so a newline or quote has
 # no business in them.
 if ! [[ "$AUDITOR_MODEL" =~ ^[A-Za-z0-9._~:-]+/[A-Za-z0-9._~:/-]+$ ]]; then
-  err "model must be an OpenRouter slug like 'z-ai/glm-5.3-flash' (got '$AUDITOR_MODEL')."
+  err "model must be a $PROVIDER model slug like '$DEFAULT_MODEL' (got '$AUDITOR_MODEL')."
+fi
+if ! [[ "$AUDITOR_BASE_URL" =~ ^(https?://[A-Za-z0-9._~:/%-]+)?$ ]]; then
+  err "base URL must be a plain http(s) URL (got '$AUDITOR_BASE_URL')."
 fi
 if ! [[ "$AUDITOR_EFFORT" =~ ^[a-z0-9_-]*$ ]]; then
   err "effort must be a plain variant name like 'high' (got '$AUDITOR_EFFORT')."
@@ -54,10 +67,13 @@ mkdir -p "$OPENCODE_HOME"/{home,config,data,cache,state}
 #     to start when a link leaves the tree or enters .git, and checks .git independently. OpenCode 1.19.x cannot switch `write` (file creation) off without also switching
 #     off `edit`, so it stays: it shares edit's rules, and guardrail.sh rejects any created file.
 #   - formatter and lsp are off: both run programs chosen by the audited repo's own config.
+#   - enabled_providers holds only the chosen provider, so no other key in the environment (a
+#     runner's own, say) can route the audit, or the small model, anywhere else.
 jq -n \
   --argjson nogit '{"*": "allow", ".git": "deny", ".git/*": "deny", "*/.git": "deny", "*/.git/*": "deny"}' \
-  --arg model "openrouter/$AUDITOR_MODEL" \
-  --arg base "$OPENROUTER_BASE_URL" \
+  --arg provider "$PROVIDER" \
+  --arg model "$PROVIDER/$AUDITOR_MODEL" \
+  --arg base "$AUDITOR_BASE_URL" \
   '{
     "$schema": "https://opencode.ai/config.json",
     autoupdate: false,
@@ -65,6 +81,7 @@ jq -n \
     snapshot: false,
     formatter: false,
     lsp: false,
+    enabled_providers: [$provider],
     model: $model,
     small_model: $model,
     permission: {
@@ -79,27 +96,27 @@ jq -n \
       todowrite: false, skill: false, question: false
     }
   }
-  + (if $base == "" then {} else {provider: {openrouter: {options: {baseURL: $base}}}} end)' \
+  + (if $base == "" then {} else {provider: {($provider): {options: {baseURL: $base}}}} end)' \
   > "$OPENCODE_HOME/opencode.json"
 
 # Nothing after setup may change the config, and OpenCode reads it at every start, retries included.
 chmod a-w "$OPENCODE_HOME/opencode.json"
 
 # The catalog lists one "<provider>/<id>" header line followed by that model's JSON. A placeholder key
-# makes OpenRouter visible to the listing; nothing here talks to the network.
+# makes the provider visible to the listing; nothing here talks to the network.
 CATALOG="$OPENCODE_HOME/catalog.txt"
-if ! OPENROUTER_API_KEY="catalog-lookup" run_opencode models openrouter --verbose > "$CATALOG" 2> "$CATALOG.err"; then
+if ! (unset "${PROVIDER_KEY_VARS[@]}"; export "$KEY_VAR=catalog-lookup"; run_opencode models "$PROVIDER" --verbose) > "$CATALOG" 2> "$CATALOG.err"; then
   err "could not list OpenCode's model catalog: $(head -c 300 "$CATALOG.err" | tr '\n' ' ')"
 fi
 
-ENTRY=$(awk -v h="openrouter/$AUDITOR_MODEL" '
+ENTRY=$(awk -v h="$PROVIDER/$AUDITOR_MODEL" -v p="$PROVIDER/" '
   $0 == h { inb = 1; next }
-  inb && /^openrouter\// { exit }
+  inb && index($0, p) == 1 { exit }
   inb { print }' "$CATALOG")
 
 if [ -z "$ENTRY" ] || ! VARIANTS=$(printf '%s' "$ENTRY" | jq -r '(.variants // {}) | keys | join(", ")' 2>/dev/null); then
   VER=$(run_opencode --version 2>/dev/null || echo "?")
-  err "model '$AUDITOR_MODEL' is not in the model catalog of the pinned OpenCode ($VER). Pick a model OpenCode knows, or raise opencode-version."
+  err "model '$AUDITOR_MODEL' is not in the pinned OpenCode's ($VER) catalog for provider '$PROVIDER'. Pick a model OpenCode knows, or raise opencode-version."
 fi
 
 if [ -n "$AUDITOR_EFFORT" ]; then
@@ -111,4 +128,4 @@ if [ -n "$AUDITOR_EFFORT" ]; then
   fi
 fi
 
-echo "OpenCode configured: model=$AUDITOR_MODEL effort=${AUDITOR_EFFORT:-<model default>} home=$OPENCODE_HOME"
+echo "OpenCode configured: provider=$PROVIDER model=$AUDITOR_MODEL effort=${AUDITOR_EFFORT:-<model default>} home=$OPENCODE_HOME"

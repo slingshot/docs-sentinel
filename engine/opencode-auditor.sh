@@ -15,13 +15,16 @@
 # Anything else becomes an is_error result, which run-auditor.sh treats as an execution failure.
 #
 # Env contract:
-#   AUDITOR_MODEL        (required)  OpenRouter model slug
-#   OPENROUTER_API_KEY   (required)  read by OpenCode from the environment; never put in argv
+#   OPENROUTER_API_KEY   (required for provider openrouter)  read by OpenCode from the environment;
+#   AI_GATEWAY_API_KEY   (required for provider vercel)      never put in argv
 #   AUDITOR_EFFORT       (optional)  OpenCode variant; validated by opencode-setup.sh
 #   AUDITOR_TIMEOUT_SECS (optional)  default 540, per attempt
 #   OPENCODE_HOME        (optional)  default $RUNNER_TEMP/opencode
 #   OPENCODE_BIN         (optional)  default `opencode`, overridden in tests
 #   RUNNER_TEMP          (optional)  default /tmp
+#
+# Provider and model come from the opencode.json opencode-setup.sh wrote, never from the environment,
+# so the auditor always runs exactly what setup validated.
 #
 # Exits 0 whenever it printed a normalized stream (the verdict is in the result event); 2 on misuse.
 set -euo pipefail
@@ -46,9 +49,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$have_prompt" -eq 1 ] || usage "missing -p <prompt>"
-[ -n "${AUDITOR_MODEL:-}" ] || usage "AUDITOR_MODEL not set"
-[ -n "${OPENROUTER_API_KEY:-}" ] || usage "OPENROUTER_API_KEY not set"
 [ -f "$OPENCODE_HOME/opencode.json" ] || usage "no config at $OPENCODE_HOME/opencode.json; run opencode-setup.sh first"
+MODEL=$(jq -r '.model // empty' "$OPENCODE_HOME/opencode.json")
+KEY_VAR=$(provider_key_var "${MODEL%%/*}") || usage "unsupported model '$MODEL' in $OPENCODE_HOME/opencode.json"
+[ -n "${!KEY_VAR:-}" ] || usage "$KEY_VAR not set"
 [[ "$TIMEOUT_SECS" =~ ^[1-9][0-9]*$ ]] || usage "AUDITOR_TIMEOUT_SECS must be a positive integer"
 
 # The prompt skeleton names Claude-style tools; OpenCode's are lowercase. The leading text also keeps
@@ -62,14 +66,17 @@ n=1
 while [ -e "$TMP/opencode-events-$n.jsonl" ]; do n=$((n + 1)); done
 RAW="$TMP/opencode-events-$n.jsonl"
 
-args=(run --format json --pure --title docs-sentinel -m "openrouter/$AUDITOR_MODEL")
+args=(run --format json --pure --title docs-sentinel -m "$MODEL")
 if [ -n "$AUDITOR_EFFORT" ]; then args+=(--variant "$AUDITOR_EFFORT"); fi
 args+=("$message")
 
 # `timeout` is coreutils (present on GitHub's Linux runners). Without it, the workflow's step timeout
 # is the only bound.
+# Only the chosen provider's key reaches OpenCode.
 opencode_cmd
-cmd=("${OPENCODE_CMD[@]}" "${args[@]}")
+cmd=(env)
+for v in "${PROVIDER_KEY_VARS[@]}"; do [ "$v" = "$KEY_VAR" ] || cmd+=(-u "$v"); done
+cmd+=("${OPENCODE_CMD[@]}" "${args[@]}")
 if command -v timeout > /dev/null 2>&1; then
   cmd=(timeout --kill-after=15 "$TIMEOUT_SECS" "${cmd[@]}")
 fi

@@ -13,7 +13,7 @@ setup() {
   export AUDITOR_MODEL="z-ai/glm-5.3-flash"
   export AUDITOR_EFFORT="high"
   export OPENROUTER_API_KEY="sk-or-test-secret"
-  unset OPENROUTER_BASE_URL
+  unset AUDITOR_BASE_URL AUDITOR_PROVIDER AI_GATEWAY_API_KEY
   bash "$ENGINE/opencode-setup.sh" > /dev/null
   : > "$FAKE_OC_LOG"
   STREAM="$BATS_TEST_TMPDIR/stream.jsonl"
@@ -79,6 +79,9 @@ result() { jq -c 'select(.type == "result")' "$STREAM"; }
   grep -qx "HOME=$BATS_TEST_TMPDIR/opencode/home" "$e"
   grep -qx "XDG_CONFIG_HOME=$BATS_TEST_TMPDIR/opencode/config" "$e"
   grep -qx "OPENROUTER_API_KEY=sk-or-test-secret" "$e"
+  # Only the chosen provider's key is passed on.
+  AI_GATEWAY_API_KEY="gw-elsewhere" audit ok
+  ! grep -q "gw-elsewhere" "$FAKE_OC_LOG" || return 1
   if grep -q "^OPENCODE_CONFIG_CONTENT=\|^OPENCODE_PERMISSION=" "$e"; then echo "override leaked"; return 1; fi
 }
 
@@ -138,6 +141,20 @@ result() { jq -c 'select(.type == "result")' "$STREAM"; }
   echo "STDIN-CANARY" | FAKE_OC_MODE=ok bash "$SCRIPT" -p "audit" > "$STREAM"
   [ -e "$FAKE_OC_LOG.stdin" ]
   [ ! -s "$FAKE_OC_LOG.stdin" ]
+}
+
+@test "vercel: runs the gateway model setup chose, keyed by AI_GATEWAY_API_KEY" {
+  AUDITOR_PROVIDER="vercel" AUDITOR_MODEL="" bash "$ENGINE/opencode-setup.sh" > /dev/null
+  : > "$FAKE_OC_LOG"
+  # A stale AUDITOR_MODEL in the environment does not override the validated config.
+  OPENROUTER_API_KEY="" AI_GATEWAY_API_KEY="gw-test-secret" AUDITOR_MODEL="z-ai/other" audit ok
+  [ "$status" -eq 0 ]
+  [[ "$(argv | tr '\n' ' ')" == "run --format json --pure --title docs-sentinel -m vercel/zai/glm-5.3-flash --variant high "* ]]
+  e=$(sed -n '/^--- env$/,$p' "$FAKE_OC_LOG")
+  grep -qx "AI_GATEWAY_API_KEY=gw-test-secret" <<< "$e"
+  OPENROUTER_API_KEY="sk-or" AI_GATEWAY_API_KEY="" run bash "$SCRIPT" -p x
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"AI_GATEWAY_API_KEY not set"* ]]
 }
 
 @test "misuse exits 2: no prompt, no key, or setup not run" {
