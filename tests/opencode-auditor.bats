@@ -149,7 +149,7 @@ result() { jq -c 'select(.type == "result")' "$STREAM"; }
   # A stale AUDITOR_MODEL in the environment does not override the validated config.
   OPENROUTER_API_KEY="" AI_GATEWAY_API_KEY="gw-test-secret" AUDITOR_MODEL="z-ai/other" audit ok
   [ "$status" -eq 0 ]
-  [[ "$(argv | tr '\n' ' ')" == "run --format json --pure --title docs-sentinel -m vercel/zai/glm-5.3-flash --variant high "* ]]
+  [[ "$(argv | tr '\n' ' ')" == "run --format json --pure --title docs-sentinel -m vercel/deepseek/deepseek-v4.1-flash-1214 --variant high "* ]]
   e=$(sed -n '/^--- env$/,$p' "$FAKE_OC_LOG")
   grep -qx "AI_GATEWAY_API_KEY=gw-test-secret" <<< "$e"
   OPENROUTER_API_KEY="sk-or" AI_GATEWAY_API_KEY="" run bash "$SCRIPT" -p x
