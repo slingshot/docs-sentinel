@@ -109,18 +109,20 @@ All inputs are optional.
 | `runner` | `ubuntu-latest` | Runner label for all jobs |
 | `opencode-version` | `1.19.6` | Exact `opencode-ai` npm version the auditor runs on |
 | `provider` | `openrouter` | Where model calls go: `openrouter`, or `vercel` for the Vercel AI Gateway |
-| `model` | GLM 5.3 Flash | The provider's model slug; must be in the pinned OpenCode's catalog for that provider. Empty means `z-ai/glm-5.3-flash` on OpenRouter and `zai/glm-5.3-flash` on the gateway |
-| `effort` | `high` | Reasoning effort, as a variant the model declares (GLM 5.3 Flash: `low`\|`high`\|`max`); empty = the model's default |
+| `model` | DeepSeek V4.1 Flash 1214 | The provider's model slug; must be in the pinned OpenCode's catalog for that provider. Empty means `deepseek/deepseek-v4.1-flash-1214` on either provider |
+| `effort` | `high` | Reasoning effort, as a variant the model declares (DeepSeek V4.1 Flash 1214: `none`\|`low`\|`high`\|`max`); empty = the model's default |
 
-The default model is pinned to a concrete version rather than a floating `~…-latest` alias
-floating aliases, so a given workflow SHA always audits with the same model and an upstream rebuild
-cannot change the auditor's behaviour under you.
+The default model is pinned to a dated snapshot rather than a floating `~…-latest` alias, so a
+given workflow SHA always audits with the same model and an upstream rebuild cannot change the
+auditor's behaviour under you.
 
 OpenCode's model catalog ships inside the pinned binary (it is never fetched at run time), and each
 model declares the effort values it supports. OpenCode silently drops an effort the model does not
 declare, so docs-sentinel checks `model` and `effort` against that catalog before the audit and fails
 the job with the valid values listed. To use a model released after the pinned OpenCode, raise
-`opencode-version` too. Anthropic models work through either provider like any other (for example
+`opencode-version` too. The default model is the exception: it is newer than OpenCode 1.19.6's
+catalog, so docs-sentinel ships its definition (price, limits, efforts) in
+[`engine/models.json`](engine/models.json) and adds it to OpenCode's config. Anthropic models work through either provider like any other (for example
 `anthropic/claude-haiku-5.5`).
 
 ### Using the Vercel AI Gateway
@@ -135,15 +137,16 @@ Set `provider: vercel` and store an AI Gateway API key as `MODEL_API_KEY`:
       provider: vercel
 ```
 
-Gateway model slugs follow the gateway's own naming, which is not always OpenRouter's: GLM 5.3 Flash
-is `zai/glm-5.3-flash` there. Leave `model` empty to get it. The usage line in the step summary is
+Gateway model slugs follow the gateway's own naming, which is not always OpenRouter's (GLM 5.3 Flash
+is `z-ai/glm-5.3-flash` on OpenRouter but `zai/glm-5.3-flash` on the gateway). The default model has
+the same slug on both. The usage line in the step summary is
 OpenCode's estimate from the list prices in its catalog; your gateway dashboard has the billed amount.
 The benchmark numbers below were measured through OpenRouter.
 
 ## Why OpenCode
 
-v1 ran the auditor on the Claude Code CLI. v2 runs it on [OpenCode](https://opencode.ai), with
-the same model. The decision came from [`bench/`](bench/), which replays real code changes through
+v1 ran the auditor on the Claude Code CLI with GLM 5.3 Flash. v2 runs it on
+[OpenCode](https://opencode.ai). The decision came from [`bench/`](bench/), which replays real code changes through
 this repo's engine and scores the doc fixes. On 15 changes from a production repository, with GLM
 5.3 Flash held fixed:
 
@@ -153,7 +156,9 @@ this repo's engine and scores the doc fixes. On 15 changes from a production rep
 | Claude Code (v1) | 0.81 | 0.73 | 0.96 | $0.042 | 1 of 35 |
 
 Across every model tried, Claude Code crashed on context overflow in 9 of 165 runs. OpenCode never
-did, and it used about half the input tokens per audit.
+did, and it used about half the input tokens per audit. v2's default model, DeepSeek V4.1 Flash 1214,
+came out after this benchmark and is not in it; to keep the benchmarked setup, set
+`model: z-ai/glm-5.3-flash` (`zai/glm-5.3-flash` with `provider: vercel`).
 
 ## Upgrading from v1
 
@@ -161,7 +166,8 @@ Change `@v1` to `@v2`. Then remove `claude-code-version`, `anthropic-base-url`, 
 `model-capabilities` and `use-bearer-auth` from your `with:` block; v2 rejects them as unknown
 inputs. `MODEL_API_KEY` must be an OpenRouter key, or a Vercel AI Gateway key with
 `provider: vercel`: there is no Anthropic-native path in v2. If you
-set `effort: xhigh`, change it to `high`, because GLM 5.3 Flash has no `xhigh` variant in OpenCode.
+set `effort: xhigh`, change it to `high`: neither the new default model nor GLM 5.3 Flash has an
+`xhigh` variant in OpenCode. v1's default model was GLM 5.3 Flash; v2's is DeepSeek V4.1 Flash 1214.
 The `v1` tag keeps the Claude Code auditor and is not changed.
 
 ## How it works

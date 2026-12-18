@@ -233,6 +233,36 @@ run_engine() {
 
 # Vercel AI Gateway: the same pinned binary, the gateway's own protocol.
 
+@test "live: the default model (defined in the config, not the pinned catalog) runs on OpenRouter" {
+  export AUDITOR_MODEL=""
+  start_fake text
+  run bash "$ENGINE/opencode-setup.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  AUDITOR_EFFORT="medium" run bash "$ENGINE/opencode-setup.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Valid: high, low, max, none"* ]]
+  setup_oc
+  audit
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(jq -r '.body.model' "$FAKE_LOG")" = "deepseek/deepseek-v4.1-flash-1214" ]
+  [ "$(jq -r '.body.reasoning.effort' "$FAKE_LOG")" = "high" ]
+}
+
+@test "live (vercel): the default model (defined in the config) runs on the gateway" {
+  use_vercel
+  export AUDITOR_MODEL=""
+  start_fake text
+  run bash "$ENGINE/opencode-setup.sh"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  AUDITOR_EFFORT="xhigh" run bash "$ENGINE/opencode-setup.sh"
+  [ "$status" -eq 1 ]
+  setup_oc
+  audit
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(jq -r '.headers["ai-language-model-id"]' "$FAKE_LOG")" = "deepseek/deepseek-v4.1-flash-1214" ]
+  [ "$(jq -r '.body.providerOptions.deepseek.reasoningEffort' "$FAKE_LOG")" = "high" ]
+}
+
 @test "live (vercel): the gateway is the only provider OpenCode loads, whatever keys are around" {
   use_vercel
   setup_oc

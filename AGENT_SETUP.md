@@ -64,8 +64,8 @@ jobs:
 ```
 
 Notes:
-- The defaults (budgets 15 files / 800 lines, lockfile skip list, `docs/sync` branch, GLM 5.3 Flash via
-  OpenRouter) are sensible — only add `with:` keys the survey justifies. Full inputs table:
+- The defaults (budgets 15 files / 800 lines, lockfile skip list, `docs/sync` branch, DeepSeek V4.1
+  Flash 1214 via OpenRouter) are sensible — only add `with:` keys the survey justifies. Full inputs table:
   [README → Inputs](https://github.com/slingshot/docs-sentinel#inputs).
 - The auditor is OpenCode and talks to OpenRouter, or to the Vercel AI Gateway with
   `provider: vercel` (then `MODEL_API_KEY` is an AI Gateway key); there is no Anthropic-native path.

@@ -10,8 +10,8 @@
 #
 # Env contract:
 #   AUDITOR_PROVIDER  (optional)  openrouter (default) or vercel (Vercel AI Gateway)
-#   AUDITOR_MODEL     (optional)  the provider's model slug; empty = GLM 5.3 Flash on that provider
-#                                 (z-ai/glm-5.3-flash on OpenRouter, zai/glm-5.3-flash on the gateway)
+#   AUDITOR_MODEL     (optional)  the provider's model slug; empty = DeepSeek V4.1 Flash 1214
+#                                 (deepseek/deepseek-v4.1-flash-1214 on both providers)
 #   AUDITOR_EFFORT    (optional)  OpenCode variant (reasoning effort); empty = the model's default
 #   AUDITOR_BASE_URL  (optional)  override the provider's endpoint (tests and the bench's proxy)
 #   OPENCODE_HOME     (optional)  default $RUNNER_TEMP/opencode
@@ -20,6 +20,10 @@
 #
 # The provider and model end up in opencode.json, which is what opencode-auditor.sh runs with.
 # Never needs the API key: the catalog lookup is offline.
+#
+# A model newer than the pinned OpenCode's catalog can still be used when engine/models.json defines
+# it for the provider: that definition goes into opencode.json, and the catalog check below then sees
+# it like any built-in model. The default model is one of these.
 set -euo pipefail
 
 ENGINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,8 +34,7 @@ err() { echo "::error::$1" >&2; exit 1; }
 
 PROVIDER="${AUDITOR_PROVIDER:-openrouter}"
 case "$PROVIDER" in
-  openrouter) DEFAULT_MODEL="z-ai/glm-5.3-flash" ;;
-  vercel) DEFAULT_MODEL="zai/glm-5.3-flash" ;;
+  openrouter | vercel) DEFAULT_MODEL="deepseek/deepseek-v4.1-flash-1214" ;;
   *) err "provider must be 'openrouter' or 'vercel' (got '$PROVIDER')." ;;
 esac
 KEY_VAR=$(provider_key_var "$PROVIDER")
@@ -52,6 +55,8 @@ if ! [[ "$AUDITOR_EFFORT" =~ ^[a-z0-9_-]*$ ]]; then
   err "effort must be a plain variant name like 'high' (got '$AUDITOR_EFFORT')."
 fi
 
+MODEL_DEF=$(jq -c --arg p "$PROVIDER" --arg m "$AUDITOR_MODEL" '.[$p][$m] // {}' "$ENGINE_DIR/models.json")
+
 if [ -e "$OPENCODE_HOME" ]; then chmod -R u+w "$OPENCODE_HOME"; fi
 rm -rf "$OPENCODE_HOME"
 mkdir -p "$OPENCODE_HOME"/{home,config,data,cache,state}
@@ -67,6 +72,7 @@ mkdir -p "$OPENCODE_HOME"/{home,config,data,cache,state}
 #     to start when a link leaves the tree or enters .git, and checks .git independently. OpenCode 1.19.x cannot switch `write` (file creation) off without also switching
 #     off `edit`, so it stays: it shares edit's rules, and guardrail.sh rejects any created file.
 #   - formatter and lsp are off: both run programs chosen by the audited repo's own config.
+#   - a model engine/models.json defines is added under provider.<id>.models.
 #   - enabled_providers holds only the chosen provider, so no other key in the environment (a
 #     runner's own, say) can route the audit, or the small model, anywhere else.
 jq -n \
@@ -74,6 +80,8 @@ jq -n \
   --arg provider "$PROVIDER" \
   --arg model "$PROVIDER/$AUDITOR_MODEL" \
   --arg base "$AUDITOR_BASE_URL" \
+  --arg slug "$AUDITOR_MODEL" \
+  --argjson def "$MODEL_DEF" \
   '{
     "$schema": "https://opencode.ai/config.json",
     autoupdate: false,
@@ -96,7 +104,10 @@ jq -n \
       todowrite: false, skill: false, question: false
     }
   }
-  + (if $base == "" then {} else {provider: {($provider): {options: {baseURL: $base}}}} end)' \
+  + ({}
+      + (if $base == "" then {} else {options: {baseURL: $base}} end)
+      + (if $def == {} then {} else {models: {($slug): $def}} end)
+     | if . == {} then {} else {provider: {($provider): .}} end)' \
   > "$OPENCODE_HOME/opencode.json"
 
 # Nothing after setup may change the config, and OpenCode reads it at every start, retries included.

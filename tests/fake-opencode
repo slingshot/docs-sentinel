@@ -5,7 +5,8 @@
 #   FAKE_OC_MODE   run scenario: ok | edit_ok | hygiene | error_event | exit3 | truncated | length |
 #                  nostep | noise | hang
 #   FAKE_OC_LOG    if set, argv (one per line) is appended after a "--- argv" marker, then env
-#   FAKE_OC_CATALOG  file printed for `models <provider> --verbose` (default: built-in GLM entries)
+#   FAKE_OC_CATALOG  file printed for `models <provider> --verbose` (default: built-in GLM entries,
+#                    plus, like the real binary, any model $OPENCODE_CONFIG defines for that provider)
 set -u
 
 if [ -n "${FAKE_OC_LOG:-}" ]; then
@@ -16,6 +17,12 @@ case "${1:-}" in
   --version) echo "1.19.6"; exit 0 ;;
   models)
     if [ -n "${FAKE_OC_CATALOG:-}" ]; then cat "$FAKE_OC_CATALOG"; exit 0; fi
+    if [ -f "${OPENCODE_CONFIG:-}" ]; then
+      jq -r --arg p "${2:-}" '(.provider[$p].models // {}) | to_entries[]
+        | "\($p)/\(.key)", ({id: .key, providerID: $p,
+            variants: ((.value.variants // {}) | with_entries(select(.value.disabled != true)))} | tojson)' \
+        "$OPENCODE_CONFIG"
+    fi
     if [ "${2:-}" = "vercel" ]; then
       cat <<'CAT'
 vercel/zai/glm-5.3-flash

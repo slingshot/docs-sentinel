@@ -12,9 +12,9 @@ name: Docs Sentinel
 # workspaces stay pristine and engine and workflow can never skew.
 #
 # The auditor is OpenCode (pinned to an exact npm version), talking directly to OpenRouter or, with
-# `provider: vercel`, to the Vercel AI Gateway. The default model is GLM 5.3 Flash at `high` effort,
-# the pairing benchmarked in bench/. OpenCode runs
-# with no shell, no web access, no subagents, and none of the audited repo's own OpenCode config,
+# `provider: vercel`, to the Vercel AI Gateway. The default model is DeepSeek V4.1 Flash 1214 at
+# `high` effort (bench/ benchmarked OpenCode with GLM 5.3 Flash, before that model existed). OpenCode
+# runs with no shell, no web access, no subagents, and none of the audited repo's own OpenCode config,
 # plugins or instruction files: see engine/opencode-env.sh and engine/opencode-setup.sh.
 
 on:
@@ -69,11 +69,11 @@ on:
         type: string
         default: 'openrouter'
       model:
-        description: The provider's model slug (must be in the pinned OpenCode's catalog for that provider). Empty = GLM 5.3 Flash on the provider (z-ai/glm-5.3-flash on OpenRouter, zai/glm-5.3-flash on the gateway).
+        description: The provider's model slug (must be in the pinned OpenCode's catalog for that provider). Empty = DeepSeek V4.1 Flash 1214 (deepseek/deepseek-v4.1-flash-1214 on either provider).
         type: string
         default: ''
       effort:
-        description: Reasoning effort, as an OpenCode variant the model declares (for GLM 5.3 Flash low|high|max). Empty = the model's default. Values the model does not declare fail the run instead of being silently ignored.
+        description: Reasoning effort, as an OpenCode variant the model declares (for DeepSeek V4.1 Flash 1214 none|low|high|max). Empty = the model's default. Values the model does not declare fail the run instead of being silently ignored.
         type: string
         default: 'high'
     secrets:

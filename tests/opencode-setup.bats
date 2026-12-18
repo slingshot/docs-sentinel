@@ -26,13 +26,41 @@ cfg() { jq -r "$1" "$CFG"; }
   [ "$(cfg '.enabled_providers | join(",")')" = "openrouter" ]
 }
 
-@test "an empty model means GLM 5.3 Flash on the chosen provider" {
+@test "an empty model means DeepSeek V4.1 Flash 1214 on the chosen provider, defined in the config" {
+  D="deepseek/deepseek-v4.1-flash-1214"
   AUDITOR_MODEL="" run_setup
   [ "$status" -eq 0 ]
-  [ "$(cfg .model)" = "openrouter/z-ai/glm-5.3-flash" ]
+  [ "$(cfg .model)" = "openrouter/$D" ]
+  [ "$(cfg .small_model)" = "openrouter/$D" ]
+  [ "$(cfg ".provider.openrouter.models[\"$D\"].variants.high.reasoning.effort")" = "high" ]
+  [ "$(cfg '.provider | keys | join(",")')" = "openrouter" ]
   AUDITOR_PROVIDER="vercel" AUDITOR_MODEL="" run_setup
   [ "$status" -eq 0 ]
-  [ "$(cfg .model)" = "vercel/zai/glm-5.3-flash" ]
+  [ "$(cfg .model)" = "vercel/$D" ]
+  [ "$(cfg ".provider.vercel.models[\"$D\"].variants.high.reasoningEffort")" = "high" ]
+  [ "$(cfg '.provider | keys | join(",")')" = "vercel" ]
+}
+
+@test "a model engine/models.json defines gets only the efforts it declares" {
+  AUDITOR_MODEL="" AUDITOR_EFFORT="max" run_setup
+  [ "$status" -eq 0 ]
+  AUDITOR_MODEL="" AUDITOR_EFFORT="medium" run_setup
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Valid: high, low, max, none"* ]]
+}
+
+@test "a model engine/models.json does not define gets no model block" {
+  run_setup
+  [ "$status" -eq 0 ]
+  [ "$(cfg '.provider // "none"')" = "none" ]
+}
+
+@test "every definition in engine/models.json covers both providers and the same efforts" {
+  M="$BATS_TEST_DIRNAME/../engine/models.json"
+  [ "$(jq -r '.openrouter | keys | join(",")' "$M")" = "$(jq -r '.vercel | keys | join(",")' "$M")" ]
+  run jq -e '[.openrouter, .vercel | .[] | .variants | with_entries(select(.value.disabled != true)) | keys]
+    | unique | length == 1' "$M"
+  [ "$status" -eq 0 ]
 }
 
 @test "vercel: the gateway is the only enabled provider and its catalog is the one checked" {
