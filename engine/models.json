@@ -1,0 +1,95 @@
+{
+  "_about": "Model definitions opencode-setup.sh writes into opencode.json when the chosen model is listed here, for models newer than the pinned OpenCode's built-in catalog. Keyed by provider, then the provider's model slug. cost is USD per million tokens (input, output, cache_read), used only for the step summary's estimate. variants are the reasoning efforts the model accepts; the ones OpenCode would otherwise generate for it but the model does not support are disabled.",
+  "openrouter": {
+    "deepseek/deepseek-v4.1-flash-1214": {
+      "name": "DeepSeek V4.1 Flash 1214",
+      "release_date": "2026-12-14",
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": false,
+      "temperature": true,
+      "cost": {
+        "input": 0.15,
+        "output": 0.6,
+        "cache_read": 0.003
+      },
+      "limit": {
+        "context": 1048576,
+        "output": 262144
+      },
+      "variants": {
+        "none": {
+          "reasoning": {
+            "effort": "none"
+          }
+        },
+        "low": {
+          "reasoning": {
+            "effort": "low"
+          }
+        },
+        "high": {
+          "reasoning": {
+            "effort": "high"
+          }
+        },
+        "max": {
+          "reasoning": {
+            "effort": "max"
+          }
+        },
+        "minimal": {
+          "disabled": true
+        },
+        "medium": {
+          "disabled": true
+        },
+        "xhigh": {
+          "disabled": true
+        }
+      }
+    }
+  },
+  "vercel": {
+    "deepseek/deepseek-v4.1-flash-1214": {
+      "name": "DeepSeek V4.1 Flash 1214",
+      "release_date": "2026-12-14",
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": false,
+      "temperature": true,
+      "cost": {
+        "input": 0.25,
+        "output": 1,
+        "cache_read": 0.005
+      },
+      "limit": {
+        "context": 1048576,
+        "output": 262144
+      },
+      "variants": {
+        "none": {
+          "reasoningEffort": "none"
+        },
+        "low": {
+          "reasoningEffort": "low"
+        },
+        "high": {
+          "reasoningEffort": "high"
+        },
+        "max": {
+          "reasoningEffort": "max"
+        },
+        "minimal": {
+          "disabled": true
+        },
+        "medium": {
+          "disabled": true
+        },
+        "xhigh": {
+          "disabled": true
+        }
+      }
+    }
+  }
+}

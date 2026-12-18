@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
-import { readFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { makeSandbox } from "../src/sandbox";
 import { adapters, loadModels, toolsBin } from "../src/adapters";
@@ -14,7 +15,7 @@ async function sb() {
 test("claude-code: routes every tier to the slug via the proxy, with production capability + effort vars", async () => {
   const s = await sb();
   const p = await adapters["claude-code"].prepare(s, loadModels()["glm-5.3-flash"], proxy);
-  expect(p.claudeBin.endsWith("/.tools/bin/claude")).toBe(true);
+  expect(p.auditorBin.endsWith("/shims/claude-code")).toBe(true);
   expect(p.env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:5555/api");
   expect(p.env.ANTHROPIC_AUTH_TOKEN).toBe("bench-tok");
   for (const k of ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -25,24 +26,32 @@ test("claude-code: routes every tier to the slug via the proxy, with production 
   expect(p.preamble).toBe("");
 });
 
-test("opencode: V1 config points openrouter at the proxy, denies shell/web/subagents, and the pinned binary accepts it", async () => {
+test("claude-code shim: removes every tool but Read/Edit/Grep/Glob with --tools, not just --allowed-tools", () => {
+  const bin = tmp("fake-tools-");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "claude"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@"\n`);
+  chmodSync(join(bin, "claude"), 0o755);
+  const r = spawnSync(join(import.meta.dir, "..", "shims", "claude-code"), ["-p", "audit"],
+    { env: { ...process.env, BENCH_TOOLS_BIN: bin }, encoding: "utf8" });
+  const argv = r.stdout.trim().split("\n");
+  expect(argv.slice(0, 2)).toEqual(["-p", "audit"]);
+  expect(argv[argv.indexOf("--tools") + 1]).toBe("Read,Edit,Grep,Glob");
+  for (const f of ["--permission-mode", "--output-format", "--verbose"]) expect(argv).toContain(f);
+});
+
+test("opencode: prepared by the production engine, routed through the proxy", async () => {
   const s = await sb();
-  const p = await adapters.opencode.prepare(s, loadModels()["haiku-5.5"], proxy);
-  const file = join(s.home, ".config", "opencode", "opencode.json");
-  const cfg = JSON.parse(readFileSync(file, "utf8"));
+  const p = await adapters.opencode.prepare(s, loadModels()["glm-5.3-flash"], proxy);
+  const cfg = JSON.parse(readFileSync(join(s.home, "opencode", "opencode.json"), "utf8"));
   expect(cfg.provider.openrouter.options.baseURL).toBe("http://127.0.0.1:5555/api/v1");
+  expect(cfg.model).toBe("openrouter/z-ai/glm-5.3-flash");
+  expect(cfg.small_model).toBe("openrouter/z-ai/glm-5.3-flash");
   for (const t of ["bash", "webfetch", "websearch", "task", "skill"]) expect(cfg.permission[t]).toBe("deny");
-  expect(cfg.permission.edit).toBe("allow");
-  expect(cfg.model).toBe("openrouter/anthropic/claude-haiku-5.5");
-  expect(cfg.small_model).toBe("openrouter/anthropic/claude-haiku-5.5");
-  const r = Bun.spawnSync([toolsBin("opencode"), "debug", "config"], { cwd: s.worktree,
-    env: { PATH: process.env.PATH!, HOME: s.home, XDG_CONFIG_HOME: join(s.home, ".config") } });
-  expect(r.stdout.toString() + r.stderr.toString()).not.toContain("invalid");
-  expect(r.exitCode).toBe(0);
+  expect(cfg.permission.edit[".git/*"]).toBe("deny");
+  expect(p.auditorBin.endsWith("/engine/opencode-auditor.sh")).toBe(true);
   expect(p.env.OPENROUTER_API_KEY).toBe("bench-tok");
-  expect(p.env.BENCH_MODEL).toBe("anthropic/claude-haiku-5.5");
-  expect(p.claudeBin.endsWith("/shims/opencode")).toBe(true);
-  expect(p.preamble).toContain("read, glob, grep and edit");
+  expect(p.env.AUDITOR_EFFORT).toBe("high");
+  expect(p.preamble).toBe(""); // the engine wrapper adds the tool-name note itself
 });
 
 test("pi: models.json routes the built-in openrouter provider through the proxy", async () => {
@@ -54,7 +63,7 @@ test("pi: models.json routes the built-in openrouter provider through the proxy"
   expect(m.providers.openrouter.models).toEqual([{ id: "xiaomi/mimo-v2.6-flash-mopd", api: "openai-completions",
     reasoning: true, contextWindow: 1048576, maxTokens: 32768 }]);
   expect(p.env.BENCH_EFFORT).toBe("");
-  expect(existsSync(p.claudeBin)).toBe(true);
+  expect(existsSync(p.auditorBin)).toBe(true);
 });
 
 test("pi: anthropic/* models stay on chat completions instead of Pi's /v1/messages wire format", async () => {

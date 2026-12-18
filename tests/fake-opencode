@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Stub `opencode` for the bats suite. Event shapes are copied from OpenCode 1.19.6 runs against a fake
+# OpenRouter endpoint (success, HTTP 4xx/5xx, finish_reason "length", a dropped connection).
+#
+#   FAKE_OC_MODE   run scenario: ok | edit_ok | hygiene | error_event | exit3 | truncated | length |
+#                  nostep | noise | hang
+#   FAKE_OC_LOG    if set, argv (one per line) is appended after a "--- argv" marker, then env
+#   FAKE_OC_CATALOG  file printed for `models <provider> --verbose` (default: built-in GLM entries,
+#                    plus, like the real binary, any model $OPENCODE_CONFIG defines for that provider)
+set -u
+
+if [ -n "${FAKE_OC_LOG:-}" ]; then
+  { echo "--- argv"; printf '%s\n' "$@"; echo "--- env"; env; } >> "$FAKE_OC_LOG"
+fi
+
+case "${1:-}" in
+  --version) echo "1.19.6"; exit 0 ;;
+  models)
+    if [ -n "${FAKE_OC_CATALOG:-}" ]; then cat "$FAKE_OC_CATALOG"; exit 0; fi
+    if [ -f "${OPENCODE_CONFIG:-}" ]; then
+      jq -r --arg p "${2:-}" '(.provider[$p].models // {}) | to_entries[]
+        | "\($p)/\(.key)", ({id: .key, providerID: $p,
+            variants: ((.value.variants // {}) | with_entries(select(.value.disabled != true)))} | tojson)' \
+        "$OPENCODE_CONFIG"
+    fi
+    if [ "${2:-}" = "vercel" ]; then
+      cat <<'CAT'
+vercel/zai/glm-5.3-flash
+{
+  "id": "zai/glm-5.3-flash",
+  "providerID": "vercel",
+  "variants": { "low": {}, "high": {}, "max": {} }
+}
+CAT
+      exit 0
+    fi
+    [ "${2:-}" = "openrouter" ] || { echo "fake-opencode: no catalog for '${2:-}'" >&2; exit 1; }
+    cat <<'CAT'
+openrouter/z-ai/glm-5.3-flash
+{
+  "id": "z-ai/glm-5.3-flash",
+  "providerID": "openrouter",
+  "variants": {
+    "low": { "reasoning": { "effort": "low" } },
+    "high": { "reasoning": { "effort": "high" } },
+    "max": { "reasoning": { "effort": "max" } }
+  }
+}
+openrouter/z-ai/glm-5.3-flashx
+{
+  "id": "z-ai/glm-5.3-flashx",
+  "providerID": "openrouter",
+  "variants": { "xhigh": {} }
+}
+openrouter/acme/plain
+{
+  "id": "acme/plain",
+  "providerID": "openrouter"
+}
+CAT
+    exit 0 ;;
+  run)
+    # Record what arrived on stdin (the wrapper must give OpenCode /dev/null).
+    if [ -n "${FAKE_OC_LOG:-}" ]; then cat > "$FAKE_OC_LOG.stdin"; fi ;;
+  *) echo "fake-opencode: unsupported command '$*'" >&2; exit 64 ;;
+esac
+
+start='{"type":"step_start","timestamp":1,"sessionID":"ses_x","part":{"type":"step-start"}}'
+tool='{"type":"tool_use","timestamp":2,"sessionID":"ses_x","part":{"type":"tool","tool":"read","state":{"status":"completed"}}}'
+fin() { printf '{"type":"step_finish","timestamp":3,"sessionID":"ses_x","part":{"type":"step-finish","reason":"%s","cost":0.002,"tokens":{"total":1100,"input":1000,"output":100,"reasoning":40,"cache":{"read":200,"write":0}}}}\n' "$1"; }
+text() { jq -cn --arg t "$1" '{type:"text",timestamp:2,sessionID:"ses_x",part:{type:"text",text:$t}}'; }
+
+NOUPD=$'<docs-sentinel-summary>\nNo documentation updates needed — nothing drifted.\n</docs-sentinel-summary>'
+EDITED=$'<docs-sentinel-summary>\nSubject: docs: sync documentation with code changes\n\n- `README.md` — updated the port.\n</docs-sentinel-summary>'
+
+case "${FAKE_OC_MODE:-ok}" in
+  ok)
+    echo "$start"; echo "$tool"; fin tool-calls; echo "$start"; text "$NOUPD"; fin stop ;;
+  edit_ok)
+    echo "readme v2" > README.md
+    echo "$start"; echo "$tool"; fin tool-calls; echo "$start"; text "$EDITED"; fin stop ;;
+  hygiene)
+    echo "edited" > README.md
+    echo "$start"; text "garbage with <invoke tags"; fin stop ;;
+  error_event)
+    # An error event is enough on its own, even with exit status 0.
+    echo "half-written" > README.md
+    echo "$start"; text "partial"
+    echo '{"type":"error","timestamp":4,"sessionID":"ses_x","error":{"name":"APIError","data":{"message":"upstream exploded","statusCode":500,"isRetryable":true}}}' ;;
+  exit3)
+    echo "half-written" > README.md
+    echo "$start"; text "$NOUPD"; fin stop; exit 3 ;;
+  truncated)
+    echo "half-written" > README.md
+    echo "$start"; text "$NOUPD"; printf '{"type":"step_finish","part":{"reas' ;;
+  length)
+    echo "half-written" > README.md
+    echo "$start"; text "<docs-sentinel-summary>"$'\n'"Subject: docs: sync"; fin length ;;
+  nostep)
+    echo "$start"; text "$NOUPD" ;;
+  hang)
+    echo "$start"; sleep 30; fin stop ;;
+  noise)
+    # Non-object JSON must not be mistaken for a clean stream.
+    echo "$start"; echo 'true'; text "$NOUPD"; fin stop ;;
+  *) echo "fake-opencode: unknown FAKE_OC_MODE" >&2; exit 64 ;;
+esac
+exit 0

@@ -41,14 +41,14 @@ any documentation the change made inaccurate, and fixes it — surgically.
 >
 > ```text
 > Set up docs-sentinel (an AI docs-drift auditor that runs in GitHub Actions CI) in this
-> repository. Fetch https://raw.githubusercontent.com/slingshot/docs-sentinel/v1/AGENT_SETUP.md
+> repository. Fetch https://raw.githubusercontent.com/slingshot/docs-sentinel/v2/AGENT_SETUP.md
 > and follow it exactly: survey this repo's documentation layout, create the caller workflow
 > and policy file tailored to it, then tell me which secrets to add and how to verify the
 > first run.
 > ```
 >
 > The full agent-facing guide lives at [`AGENT_SETUP.md`](AGENT_SETUP.md) — it always matches
-> the workflow version served by the `v1` tag.
+> the workflow version served by the `v2` tag.
 
 ### 1. Add the caller workflow
 
@@ -68,7 +68,7 @@ permissions:          # a called workflow can only downgrade these — you must 
   pull-requests: write
 jobs:
   docs-sentinel:
-    uses: slingshot/docs-sentinel/.github/workflows/audit.yml@v1
+    uses: slingshot/docs-sentinel/.github/workflows/audit.yml@v2
     secrets:
       MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
       SYNC_PR_TOKEN: ${{ secrets.SYNC_PR_TOKEN }}
@@ -86,7 +86,7 @@ documentation rule you enforce, the exact docs in scope, and what to cross-check
 
 | Secret | Required | What it is |
 |---|---|---|
-| `MODEL_API_KEY` | Yes* | API key for the model gateway (an [OpenRouter](https://openrouter.ai) key by default). *Until set, the workflow no-ops gracefully — safe to merge the caller first. |
+| `MODEL_API_KEY` | Yes* | An [OpenRouter](https://openrouter.ai) API key, or a [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) API key with `provider: vercel`. *Until set, the workflow no-ops gracefully — safe to merge the caller first. |
 | `SYNC_PR_TOKEN` | Recommended | A PAT or GitHub App token used to open the rolling docs-sync PR so your CI runs on it. Without it, the PR opens via `GITHUB_TOKEN` and its checks won't auto-trigger. |
 
 That's it. Open a PR that changes code a doc describes, and watch the sticky comment appear.
@@ -107,47 +107,68 @@ All inputs are optional.
 | `diff-exclude` | common lockfiles | File patterns excluded from the diff text shown to the auditor |
 | `sync-branch` | `docs/sync` | Fixed branch for the rolling docs-sync PR |
 | `runner` | `ubuntu-latest` | Runner label for all jobs |
-| `claude-code-version` | `2.1.223` | Pinned `@anthropic-ai/claude-code` npm version |
-| `anthropic-base-url` | `https://openrouter.ai/api` | Model gateway base URL |
-| `model` | `z-ai/glm-5.3-flash` | Main auditor model |
-| `small-model` | `z-ai/glm-5.3-flash` | Background/summarization model |
-| `effort` | `xhigh` | Reasoning effort for every tier (`low`\|`medium`\|`high`\|`xhigh`\|`max`\|`auto`; empty = model default) |
-| `model-capabilities` | `effort,xhigh_effort,thinking,adaptive_thinking,interleaved_thinking` | Capabilities declared for the pinned models (empty = Claude Code's built-in detection) |
-| `use-bearer-auth` | `true` | `true`: OpenRouter-style bearer auth. `false`: Anthropic-native `ANTHROPIC_API_KEY` |
+| `opencode-version` | `1.19.6` | Exact `opencode-ai` npm version the auditor runs on |
+| `provider` | `openrouter` | Where model calls go: `openrouter`, or `vercel` for the Vercel AI Gateway |
+| `model` | DeepSeek V4.1 Flash 1214 | The provider's model slug; must be in the pinned OpenCode's catalog for that provider. Empty means `deepseek/deepseek-v4.1-flash-1214` on either provider |
+| `effort` | `high` | Reasoning effort, as a variant the model declares (DeepSeek V4.1 Flash 1214: `none`\|`low`\|`high`\|`max`); empty = the model's default |
 
-Both defaults are pinned to concrete versions rather than one of OpenRouter's `~…-latest` floating
-aliases, so a given workflow SHA always audits with the same models and an upstream rebuild cannot
-change the auditor's behaviour under you. Pass a `~…-latest` slug if you would rather track the
-newest build automatically.
+The default model is pinned to a dated snapshot rather than a floating `~…-latest` alias, so a
+given workflow SHA always audits with the same model and an upstream rebuild cannot change the
+auditor's behaviour under you.
 
-`model-capabilities` exists because Claude Code decides whether a model can reason by
-pattern-matching the model ID against known Anthropic families — a gateway slug matches nothing,
-so effort and thinking are switched off no matter what the model supports. Declaring the
-capabilities opts the pinned models back in and lets `effort` take hold. `xhigh_effort` is in the
-default list because the default `effort` is `xhigh` — leave it out and Claude Code clamps `xhigh`
-down to `high`, so the effort setting silently does nothing. `max_effort` stays out: neither pinned
-model advertises it. Point this at a model without reasoning and you should clear the input.
+OpenCode's model catalog ships inside the pinned binary (it is never fetched at run time), and each
+model declares the effort values it supports. OpenCode silently drops an effort the model does not
+declare, so docs-sentinel checks `model` and `effort` against that catalog before the audit and fails
+the job with the valid values listed. To use a model released after the pinned OpenCode, raise
+`opencode-version` too. The default model is the exception: it is newer than OpenCode 1.19.6's
+catalog, so docs-sentinel ships its definition (price, limits, efforts) in
+[`engine/models.json`](engine/models.json) and adds it to OpenCode's config. Anthropic models work through either provider like any other (for example
+`anthropic/claude-haiku-5.5`).
 
-## Using Anthropic directly (instead of OpenRouter)
+### Using the Vercel AI Gateway
+
+Set `provider: vercel` and store an AI Gateway API key as `MODEL_API_KEY`:
 
 ```yaml
+    uses: slingshot/docs-sentinel/.github/workflows/audit.yml@v2
     secrets:
-      MODEL_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MODEL_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
     with:
-      use-bearer-auth: false
-      anthropic-base-url: ''     # clear the gateway -> Anthropic's endpoint
-      model: ''                  # clear the slugs -> Claude Code's default models
-      small-model: ''
-      effort: xhigh              # optional: Claude Code's own default for Anthropic models
+      provider: vercel
 ```
 
-`effort` applies independently of model routing, so the `high` default still takes effect here —
-set it to `xhigh` if you'd rather keep Claude Code's native default on Anthropic models.
-`model-capabilities` is inert on this path: it's only emitted for pinned model slugs, and clearing
-`model` / `small-model` leaves Claude Code's built-in detection in charge.
+Gateway model slugs follow the gateway's own naming, which is not always OpenRouter's (GLM 5.3 Flash
+is `z-ai/glm-5.3-flash` on OpenRouter but `zai/glm-5.3-flash` on the gateway). The default model has
+the same slug on both. The usage line in the step summary is
+OpenCode's estimate from the list prices in its catalog; your gateway dashboard has the billed amount.
+The benchmark numbers below were measured through OpenRouter.
 
-Any Anthropic-compatible gateway works the same way: point `anthropic-base-url` at it and set
-`model` / `small-model` to its slugs.
+## Why OpenCode
+
+v1 ran the auditor on the Claude Code CLI with GLM 5.3 Flash. v2 runs it on
+[OpenCode](https://opencode.ai). The decision came from [`bench/`](bench/), which replays real code changes through
+this repo's engine and scores the doc fixes. On 15 changes from a production repository, with GLM
+5.3 Flash held fixed:
+
+| GLM 5.3 Flash on… | Quality (F1) | Recall | Precision | $/audit | Crashed |
+|---|---|---|---|---|---|
+| **OpenCode** | **0.94** | 0.90 | 0.99 | $0.020 | 0 of 20 |
+| Claude Code (v1) | 0.81 | 0.73 | 0.96 | $0.042 | 1 of 35 |
+
+Across every model tried, Claude Code crashed on context overflow in 9 of 165 runs. OpenCode never
+did, and it used about half the input tokens per audit. v2's default model, DeepSeek V4.1 Flash 1214,
+came out after this benchmark and is not in it; to keep the benchmarked setup, set
+`model: z-ai/glm-5.3-flash` (`zai/glm-5.3-flash` with `provider: vercel`).
+
+## Upgrading from v1
+
+Change `@v1` to `@v2`. Then remove `claude-code-version`, `anthropic-base-url`, `small-model`,
+`model-capabilities` and `use-bearer-auth` from your `with:` block; v2 rejects them as unknown
+inputs. `MODEL_API_KEY` must be an OpenRouter key, or a Vercel AI Gateway key with
+`provider: vercel`: there is no Anthropic-native path in v2. If you
+set `effort: xhigh`, change it to `high`: neither the new default model nor GLM 5.3 Flash has an
+`xhigh` variant in OpenCode. v1's default model was GLM 5.3 Flash; v2's is DeepSeek V4.1 Flash 1214.
+The `v1` tag keeps the Claude Code auditor and is not changed.
 
 ## How it works
 
@@ -169,12 +190,30 @@ Any Anthropic-compatible gateway works the same way: point `anthropic-base-url` 
    └────────────────────────┘                  └────────────────────────┘
 ```
 
-The auditor is the [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI run
-non-interactively with a locked-down tool set (`Read`, `Edit`, `Grep`, `Glob`) and no shell
-access — it cannot run commands, create files, or touch the network. The prompt is a generic
-skeleton ([`engine/prompt-skeleton.md`](engine/prompt-skeleton.md)) concatenated with your policy
-file. After it runs, [`engine/guardrail.sh`](engine/guardrail.sh) mechanically enforces your
-allowlist and churn budgets — a misbehaving model gets its edits reverted, not merged.
+The auditor is [OpenCode](https://opencode.ai), pinned to an exact version and run
+non-interactively with only its file tools (`read`, `glob`, `grep`, `edit`, `write`). It has no
+shell, no web access, no subagents and no access outside the repository, and it may not touch
+`.git`. The repository being audited is treated as untrusted. Its own OpenCode config, plugins, MCP
+servers, skills, `AGENTS.md` and `CLAUDE.md` are never loaded as instructions, and formatters and
+language servers are off ([`engine/opencode-env.sh`](engine/opencode-env.sh),
+[`engine/opencode-setup.sh`](engine/opencode-setup.sh)). The prompt is a generic skeleton
+([`engine/prompt-skeleton.md`](engine/prompt-skeleton.md)) concatenated with your policy file.
+
+Mechanical checks back these settings up rather than trusting them:
+
+- A run counts as complete only if OpenCode exits cleanly, reports no error, and its last step
+  finished normally. A response cut off at the output limit counts as a failed run, so its edits
+  are discarded.
+- The file tools check the path they are given, not where a symlink points. So before any model
+  call, [`engine/run-auditor.sh`](engine/run-auditor.sh) refuses to run if a symlink in the
+  repository points outside it, into `.git`, or nowhere. Links within the repository, such as
+  `CLAUDE.md` → `AGENTS.md`, are fine. It also refuses a nested git repository (a `.git` anywhere
+  below the top level), because git runs a nested repository's own config on the next `git diff`.
+- `run-auditor.sh` also fingerprints `.git` before each attempt and checks for new nested ones. If the
+  auditor changed git metadata, `.git` is restored before any git command reads it, and the job
+  fails.
+- [`engine/guardrail.sh`](engine/guardrail.sh) enforces your allowlist and churn budgets, and
+  rejects any new file. A misbehaving model gets its edits reverted, not merged.
 
 ## Degradation modes
 
@@ -184,10 +223,12 @@ allowlist and churn budgets — a misbehaving model gets its edits reverted, not
 | No drift | Sticky comment: "no documentation drift detected" |
 | Change touches no source files | Sticky comment: skipped |
 | Auditor ran but its summary was unusable | Sticky comment: **inconclusive**. Any doc edits still land — they passed the guardrail — but the change was not confirmed drift-free. Retried once before reporting. |
-| Auditor did not complete (crash, timeout, provider error) | Sticky comment: **inconclusive**. All edits are discarded, because a half-finished edit set can pass the guardrail while making no sense. |
+| Auditor did not complete (crash, timeout, provider error, output cut off at the length limit) | Sticky comment: **inconclusive**. All edits are discarded, because a half-finished edit set can pass the guardrail while making no sense. |
 | Auditor edited files outside the allowlist or exceeded the churn budget | Sticky comment: **inconclusive**. Every edit is reverted; the job also fails so the PR can't merge unreviewed. |
 | Doc fixes were produced but could not be committed to the branch | Sticky comment: **inconclusive**. Nothing was pushed, so review the run log directly. |
-| Setup failed before the audit | Sticky comment: could not run |
+| Setup failed before the audit (including a `model` or `effort` the pinned OpenCode does not support) | Sticky comment: could not run |
+| A symlink in the repository points outside it or into `.git`, or the repository contains a nested git repository | Sticky comment: could not run. No model call is made. |
+| Auditor modified git metadata | Sticky comment: could not run. `.git` is restored, every edit is discarded, and the job fails. |
 
 docs-sentinel never reports "no drift" unless the audit actually completed and produced a summary
 that agrees with what it changed.

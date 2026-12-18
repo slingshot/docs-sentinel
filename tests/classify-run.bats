@@ -96,3 +96,10 @@ run_classify() { run env STREAM_PATH="$STREAM" bash "$SCRIPT"; }
   [ "$status" -eq 1 ]
   [ -n "$output" ]
 }
+
+@test "is_error with a reason string surfaces it on one line" {
+  write_stream error_during_execution true ',"result":"opencode error: APIError 500: upstream\nexploded  "'
+  run_classify
+  [ "$status" -eq 1 ]
+  [ "$output" = "result.is_error is true: opencode error: APIError 500: upstream exploded" ]
+}

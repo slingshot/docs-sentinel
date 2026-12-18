@@ -5,7 +5,7 @@
 # coherent. A run killed mid-edit-loop leaves a half-updated but fully allowlist-compliant document.
 #
 # Env contract:
-#   STREAM_PATH (required)  path to the claude --output-format stream-json JSONL file
+#   STREAM_PATH (required)  path to the auditor's stream-json JSONL file (see run-auditor.sh)
 #
 # Exit 0 and print "ok" when the run completed cleanly; exit 1 and print a one-line reason otherwise.
 set -euo pipefail
@@ -34,7 +34,11 @@ n=$(printf '%s' "$RESULTS" | jq 'length')
 [ "$n" -eq 1 ] || fail "expected exactly one terminal result event, found $n"
 
 is_error=$(printf '%s' "$RESULTS" | jq -r '.[0].is_error // false')
-[ "$is_error" = "false" ] || fail "result.is_error is true"
+if [ "$is_error" != "false" ]; then
+  # The auditor binary may say why in `result` (a string); surface it, bounded, on one line.
+  why=$(printf '%s' "$RESULTS" | jq -r '.[0].result | if type == "string" then . else "" end' | tr '\n\r' '  ' | sed 's/[[:space:]]*$//' | cut -c1-200)
+  fail "result.is_error is true${why:+: $why}"
+fi
 
 subtype=$(printf '%s' "$RESULTS" | jq -r '.[0].subtype // ""')
 [ "$subtype" = "success" ] || fail "result.subtype is '$subtype', expected 'success'"

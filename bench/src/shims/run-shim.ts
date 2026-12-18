@@ -1,7 +1,6 @@
-/** `claude`-compatible entrypoint: run-auditor.sh invokes this exactly as it invokes `claude`
- *  (`-p <prompt> --allowed-tools ... --output-format stream-json --verbose`). It runs the real harness
- *  headless, keeps its raw events, and prints normalized stream-json so the unchanged engine scripts
- *  can classify, extract and validate the run. */
+/** Auditor entrypoint for the harnesses that are not production's: run-auditor.sh invokes it as
+ *  `$AUDITOR_BIN -p <prompt>`. It runs the real harness headless, keeps its raw events, and prints
+ *  normalized stream-json so the unchanged engine scripts can classify, extract and validate the run. */
 import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,9 +26,6 @@ function docker(extra: string[]): string[] {
 function command(): string[] {
   const effort = env.BENCH_EFFORT;
   switch (harness) {
-    case "opencode":
-      return [bin("opencode"), "run", "--format", "json", "--pure", "-m", `openrouter/${env.BENCH_MODEL}`,
-        ...(effort ? ["--variant", effort] : []), prompt];
     case "pi":
       return [bin("pi"), "-p", "--mode", "json", "--provider", "openrouter", "--model", env.BENCH_MODEL,
         ...(effort ? ["--thinking", effort] : []),

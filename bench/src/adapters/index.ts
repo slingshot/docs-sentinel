@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { Sandbox } from "../sandbox";
 import { dockerAdapters } from "./docker";
@@ -9,10 +10,11 @@ export type ModelCfg = {
   limits?: { context: number; maxOutput: number };
 };
 export type ProxyRef = { url: string; token: string };
-export type Prepared = { claudeBin: string; env: Record<string, string>; preamble: string };
+export type Prepared = { auditorBin: string; env: Record<string, string>; preamble: string };
 export type Adapter = { id: string; prepare(sb: Sandbox, model: ModelCfg, proxy: ProxyRef | null): Promise<Prepared> };
 
 const BENCH = join(import.meta.dir, "..", "..");
+const ENGINE = join(BENCH, "..", "engine");
 export const toolsBin = (b: string) => join(BENCH, ".tools", "bin", b);
 const shim = (h: string) => join(BENCH, "shims", h);
 
@@ -54,33 +56,25 @@ export const adapters: Record<string, Adapter> = {
       };
       const effort = model.effort["claude-code"];
       if (effort) env.CLAUDE_CODE_EFFORT_LEVEL = effort;
-      return { claudeBin: toolsBin("claude"), env, preamble: "" };
+      env.BENCH_TOOLS_BIN = join(BENCH, ".tools", "bin");
+      return { auditorBin: shim("claude-code"), env, preamble: "" };
     },
   },
 
+  // OpenCode runs through the PRODUCTION engine path (engine/opencode-setup.sh + opencode-auditor.sh),
+  // so the bench measures exactly what ships; only the endpoint differs (the recording proxy).
   opencode: {
     id: "opencode",
     async prepare(sb, model, proxy) {
       if (!proxy) throw new Error("opencode runs only through the proxy");
-      const dir = join(sb.home, ".config", "opencode");
-      mkdirSync(dir, { recursive: true });
-      // OpenCode 1.19.x is a V1 build: V1 "provider"/"permission"/"tools" schema (V2 is rejected outright).
-      writeFileSync(join(dir, "opencode.json"), JSON.stringify({
-        $schema: "https://opencode.ai/config.json",
-        autoupdate: false, share: "disabled",
-        // Pin both tiers: otherwise OpenCode's title/summary calls go to a default small model.
-        model: `openrouter/${model.slug}`, small_model: `openrouter/${model.slug}`,
-        provider: { openrouter: { options: { baseURL: `${proxy.url}/api/v1` } } },
-        permission: {
-          read: "allow", glob: "allow", grep: "allow", list: "allow", edit: "allow",
-          bash: "deny", webfetch: "deny", websearch: "deny", task: "deny", skill: "deny",
-          todowrite: "deny", external_directory: "deny", doom_loop: "deny",
-        },
-        tools: { bash: false, webfetch: false, websearch: false, task: false, todowrite: false, skill: false },
-      }, null, 2));
-      return { claudeBin: shim("opencode"),
-        env: shimEnv(model, "opencode", proxy, { OPENROUTER_API_KEY: proxy.token, OPENCODE_DISABLE_AUTOUPDATE: "1" }),
-        preamble: FILE_TOOLS_PREAMBLE("read, glob, grep and edit") };
+      const env: Record<string, string> = {
+        AUDITOR_MODEL: model.slug, AUDITOR_EFFORT: model.effort.opencode ?? "",
+        OPENCODE_BIN: toolsBin("opencode"), OPENCODE_HOME: join(sb.home, "opencode"),
+        AUDITOR_PROVIDER: "openrouter", AUDITOR_BASE_URL: `${proxy.url}/api/v1`, OPENROUTER_API_KEY: proxy.token,
+      };
+      const r = spawnSync("bash", [join(ENGINE, "opencode-setup.sh")], { env: sb.env(env), encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`opencode-setup.sh failed: ${r.stdout}${r.stderr}`);
+      return { auditorBin: join(ENGINE, "opencode-auditor.sh"), env, preamble: "" };
     },
   },
 
@@ -97,7 +91,7 @@ export const adapters: Record<string, Adapter> = {
         maxTokens: model.limits.maxOutput }] : undefined;
       writeFileSync(join(dir, "models.json"),
         JSON.stringify({ providers: { openrouter: { baseUrl: `${proxy.url}/api/v1`, ...(models ? { models } : {}) } } }, null, 2));
-      return { claudeBin: shim("pi"),
+      return { auditorBin: shim("pi"),
         env: shimEnv(model, "pi", proxy, { OPENROUTER_API_KEY: proxy.token, PI_OFFLINE: "1", PI_AGENT_DIR: dir }),
         preamble: FILE_TOOLS_PREAMBLE("read, grep, find, ls and edit") };
     },

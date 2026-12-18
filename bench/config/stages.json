@@ -19,5 +19,8 @@
   "C": [
     { "cases": ["__B_CASES__"], "harnesses": ["codex"], "models": ["glm-5.3-flash"], "trials": 1 }
   ],
+  "P": [
+    { "cases": ["__B_CASES__"], "harnesses": ["opencode"], "models": ["glm-5.3-flash"], "trials": 1 }
+  ],
   "_cut_order": "if the B dry-run projection exceeds $90: drop sonnet-5.5 and glm-5.4 from the second-harness block, then set claude-code trials to 1"
 }

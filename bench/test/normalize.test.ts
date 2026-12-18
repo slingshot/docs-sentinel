@@ -30,16 +30,6 @@ test("a failed harness run does not classify as ok", () => {
   expect(r.status).toBe(1);
 });
 
-test("extractTexts pulls assistant text from opencode events", () => {
-  const ev = [
-    { type: "step_start", part: {} },
-    { type: "text", part: { type: "text", text: "first" } },
-    { type: "tool_use", part: { tool: "read" } },
-    { type: "text", part: { type: "text", text: FENCED } },
-  ].map((e) => JSON.stringify(e)).join("\n");
-  expect(extractTexts("opencode", ev)).toEqual(["first", FENCED]);
-});
-
 test("extractTexts pulls assistant text from pi message_end events, skipping thinking and tool calls", () => {
   const ev = [
     { type: "message_end", message: { role: "user", content: [{ type: "text", text: "prompt" }] } },

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# run-auditor.sh calls `$AUDITOR_BIN -p <prompt>`; Claude Code needs its own output and permission flags.
+# --tools REMOVES every other built-in tool, Bash included. --allowed-tools alone only pre-approves, and
+# acceptEdits also auto-approves touch/mkdir/rm/mv/cp/sed through Bash.
+exec "$BENCH_TOOLS_BIN/claude" "$@" \
+  --tools "Read,Edit,Grep,Glob" --allowed-tools "Read,Edit,Grep,Glob" \
+  --permission-mode acceptEdits --output-format stream-json --verbose
