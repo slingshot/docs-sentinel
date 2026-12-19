@@ -1,6 +1,6 @@
 {
   "claude-code": { "npm": "@anthropic-ai/claude-code", "version": "2.1.223", "bin": "claude", "role": "candidate" },
-  "opencode": { "npm": "opencode-ai", "version": "1.19.6", "bin": "opencode", "role": "candidate" },
+  "opencode": { "npm": "@opencode/cli", "version": "2.6.4", "bin": "opencode", "role": "candidate" },
   "pi": { "npm": "@earendil-works/pi-coding-agent", "version": "1.10.0", "bin": "pi", "role": "candidate" },
   "codex": { "docker": true, "npm": null, "version": "0.177.3", "role": "reference" },
   "mini-swe": { "docker": true, "npm": null, "version": "2.4.6", "role": "reference" }

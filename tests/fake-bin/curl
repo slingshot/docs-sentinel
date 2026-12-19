@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Stub curl for unit tests: opencode-setup.sh's catalog probe starts a fake `opencode serve` and asks
+# GET /api/plugin (warm) and GET /api/model (catalog). Answer with the pinned 2.6.4 bundled catalog
+# entries the suite exercises, for both providers.
+out=""; url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="${2:-}"; shift 2 ;;
+    -u|--data-urlencode|--max-time) shift 2 ;;
+    -G) shift ;;
+    http://*|https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+case "$url" in
+  */api/model)
+    json='{"data":[
+      {"providerID":"openrouter","id":"deepseek/deepseek-v4.1-flash-1214","variants":[{"id":"none"},{"id":"low"},{"id":"high"},{"id":"max"}]},
+      {"providerID":"vercel","id":"deepseek/deepseek-v4.1-flash-1214","variants":[{"id":"none"},{"id":"low"},{"id":"high"},{"id":"max"}]},
+      {"providerID":"openrouter","id":"z-ai/glm-5.3-flash","variants":[{"id":"low"},{"id":"high"},{"id":"max"}]},
+      {"providerID":"vercel","id":"zai/glm-5.3-flash","variants":[{"id":"low"},{"id":"high"},{"id":"max"}]},
+      {"providerID":"openrouter","id":"z-ai/glm-5.3-flashx","variants":[{"id":"xhigh"}]},
+      {"providerID":"openrouter","id":"acme/plain"}
+    ]}'
+    if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then printf '%s\n' "$json" > "$out"; else printf '%s\n' "$json"; fi
+    exit 0 ;;
+  */api/plugin) exit 0 ;;
+esac
+exit 1

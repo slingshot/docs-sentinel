@@ -11,11 +11,12 @@ name: Docs Sentinel
 # job.workflow_sha — the exact commit of this workflow file the caller pinned — so consumer
 # workspaces stay pristine and engine and workflow can never skew.
 #
-# The auditor is OpenCode (pinned to an exact npm version), talking directly to OpenRouter or, with
-# `provider: vercel`, to the Vercel AI Gateway. The default model is DeepSeek V4.1 Flash 1214 at
-# `high` effort (bench/ benchmarked OpenCode with GLM 5.3 Flash, before that model existed). OpenCode
-# runs with no shell, no web access, no subagents, and none of the audited repo's own OpenCode config,
-# plugins or instruction files: see engine/opencode-env.sh and engine/opencode-setup.sh.
+# The auditor is OpenCode 2.x (pinned to an exact release version, installed from the
+# anomalyco/opencode GitHub release with SHA256SUMS verification), talking directly to OpenRouter or,
+# with `provider: vercel`, to the Vercel AI Gateway. The default model is DeepSeek V4.1 Flash 1214 at
+# `high` effort (bench/ benchmarked OpenCode 1.19.6 with GLM 5.3 Flash, before that model existed).
+# OpenCode runs with no shell, no web access, no subagents, and none of the audited repo's own
+# OpenCode config, plugins or instruction files: see engine/opencode-env.sh and engine/opencode-setup.sh.
 
 on:
   workflow_call:
@@ -61,9 +62,9 @@ on:
         type: string
         default: ubuntu-latest
       opencode-version:
-        description: Exact opencode-ai npm version the auditor runs on. Its built-in model catalog decides which models and effort values are valid.
+        description: Exact OpenCode release version the auditor runs on (from the anomalyco/opencode GitHub release; the @opencode/cli npm package is the same build). Its bundled model catalog decides which models and effort values are valid.
         type: string
-        default: '1.19.6'
+        default: '2.6.4'
       provider:
         description: Where model calls go. openrouter (OpenRouter) or vercel (Vercel AI Gateway). MODEL_API_KEY is that provider's key.
         type: string
@@ -73,7 +74,7 @@ on:
         type: string
         default: ''
       effort:
-        description: Reasoning effort, as an OpenCode variant the model declares (for DeepSeek V4.1 Flash 1214 none|low|high|max). Empty = the model's default. Values the model does not declare fail the run instead of being silently ignored.
+        description: "Reasoning effort, as a variant the model declares in the pinned OpenCode (DeepSeek V4.1 Flash 1214: none|low|high|max). Empty = the model's default. A variant the model does not declare fails the run instead of being silently ignored."
         type: string
         default: 'high'
     secrets:
@@ -193,7 +194,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.head_ref }}          # PR branch tip so we can push back
-          fetch-depth: 0                        # default GITHUB_TOKEN creds -> push does NOT re-trigger CI
+          fetch-depth: 0
+          # The auditor runs in this checkout on an untrusted repo, so do not persist GITHUB_TOKEN
+          # in its git config where it could be reached. Defense in depth: the engine also refuses
+          # .git access. The push step below authenticates with a one-shot header instead. A push
+          # with GITHUB_TOKEN does not re-trigger CI (same as before).
+          persist-credentials: false
 
       - name: Fetch docs-sentinel engine
         env:
@@ -234,21 +240,36 @@ jobs:
       - name: Install and configure OpenCode
         env:
           OPENCODE_VERSION: ${{ inputs.opencode-version }}
+          RUNNER_ARCH: ${{ runner.arch }}
           AUDITOR_PROVIDER: ${{ inputs.provider }}
           AUDITOR_MODEL: ${{ inputs.model }}
           AUDITOR_EFFORT: ${{ inputs.effort }}
         run: |
           set -euo pipefail
           if ! [[ "$OPENCODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::opencode-version must be an exact version like 1.19.6 (got '$OPENCODE_VERSION')."; exit 1
+            echo "::error::opencode-version must be an exact version like 2.6.4 (got '$OPENCODE_VERSION')."; exit 1
           fi
-          # Exact version, outside the workspace. npm (not bun) so the postinstall that links the
-          # platform binary runs; the platform packages are pinned to the same version.
-          npm install -g --prefix "$RUNNER_TEMP/opencode-cli" "opencode-ai@$OPENCODE_VERSION"
-          OPENCODE_BIN="$RUNNER_TEMP/opencode-cli/bin/opencode"
+          case "$RUNNER_ARCH" in
+            X64)   OC_TARGET="linux-x64" ;;
+            ARM64) OC_TARGET="linux-arm64" ;;
+            *) echo "::error::OpenCode $OPENCODE_VERSION is installed only on Linux runners (RUNNER_ARCH X64 or ARM64; got '$RUNNER_ARCH')."; exit 1 ;;
+          esac
+          # Exact version, outside the workspace: OpenCode 2.x ships one static binary per platform
+          # on the anomalyco/opencode GitHub release, with a SHA256SUMS file (the @opencode/cli npm
+          # package is the same build, but npm pulls several platform packages). Download and verify
+          # the checksum before extracting.
+          OC_BASE="https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}"
+          OC_DL="$RUNNER_TEMP/oc-dl"
+          OC_DIR="$RUNNER_TEMP/opencode-cli"
+          rm -rf "$OC_DL" "$OC_DIR"; mkdir -p "$OC_DL" "$OC_DIR"
+          curl -fsSL "$OC_BASE/SHA256SUMS" -o "$OC_DL/SHA256SUMS"
+          curl -fsSL "$OC_BASE/opencode-${OC_TARGET}.tar.gz" -o "$OC_DL/opencode-${OC_TARGET}.tar.gz"
+          (cd "$OC_DL" && grep -E "  opencode-${OC_TARGET}\.tar\.gz\$" SHA256SUMS | sha256sum -c -)
+          tar -xzf "$OC_DL/opencode-${OC_TARGET}.tar.gz" -C "$OC_DIR"
+          OPENCODE_BIN="$OC_DIR/opencode"
           GOT=$("$OPENCODE_BIN" --version)
-          if [ "$GOT" != "$OPENCODE_VERSION" ]; then
-            echo "::error::installed OpenCode $GOT, expected $OPENCODE_VERSION."; exit 1
+          if [ "$GOT" != "opencode v$OPENCODE_VERSION" ]; then
+            echo "::error::installed OpenCode '$GOT', expected 'opencode v$OPENCODE_VERSION'."; exit 1
           fi
           export OPENCODE_BIN OPENCODE_HOME="$RUNNER_TEMP/opencode"
           # Writes the isolated config (provider and model included: the auditor reads them from it),
@@ -317,13 +338,18 @@ jobs:
         env:
           HEAD_REF: ${{ github.head_ref }}
           COMMIT_PATH: ${{ steps.compose.outputs.commit_path }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -F "$COMMIT_PATH"
-          git push origin "HEAD:${HEAD_REF}"
+          # One-shot auth for this push only: checkout did not persist credentials because the
+          # auditor runs in this working tree (defense in depth around .git). A push with
+          # GITHUB_TOKEN does not re-trigger CI, same as the previous persisted-credential push.
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            push origin "HEAD:${HEAD_REF}"
 
       - name: Render docs-sentinel status
         id: status
@@ -466,6 +492,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # The auditor runs in this checkout; do not persist credentials in its git config.
+          # Same reasoning as audit-pr; this job never pushes with git (create-pull-request gets
+          # its token explicitly below).
           persist-credentials: false
 
       - name: Fetch docs-sentinel engine
@@ -507,21 +536,36 @@ jobs:
       - name: Install and configure OpenCode
         env:
           OPENCODE_VERSION: ${{ inputs.opencode-version }}
+          RUNNER_ARCH: ${{ runner.arch }}
           AUDITOR_PROVIDER: ${{ inputs.provider }}
           AUDITOR_MODEL: ${{ inputs.model }}
           AUDITOR_EFFORT: ${{ inputs.effort }}
         run: |
           set -euo pipefail
           if ! [[ "$OPENCODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::opencode-version must be an exact version like 1.19.6 (got '$OPENCODE_VERSION')."; exit 1
+            echo "::error::opencode-version must be an exact version like 2.6.4 (got '$OPENCODE_VERSION')."; exit 1
           fi
-          # Exact version, outside the workspace. npm (not bun) so the postinstall that links the
-          # platform binary runs; the platform packages are pinned to the same version.
-          npm install -g --prefix "$RUNNER_TEMP/opencode-cli" "opencode-ai@$OPENCODE_VERSION"
-          OPENCODE_BIN="$RUNNER_TEMP/opencode-cli/bin/opencode"
+          case "$RUNNER_ARCH" in
+            X64)   OC_TARGET="linux-x64" ;;
+            ARM64) OC_TARGET="linux-arm64" ;;
+            *) echo "::error::OpenCode $OPENCODE_VERSION is installed only on Linux runners (RUNNER_ARCH X64 or ARM64; got '$RUNNER_ARCH')."; exit 1 ;;
+          esac
+          # Exact version, outside the workspace: OpenCode 2.x ships one static binary per platform
+          # on the anomalyco/opencode GitHub release, with a SHA256SUMS file (the @opencode/cli npm
+          # package is the same build, but npm pulls several platform packages). Download and verify
+          # the checksum before extracting.
+          OC_BASE="https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}"
+          OC_DL="$RUNNER_TEMP/oc-dl"
+          OC_DIR="$RUNNER_TEMP/opencode-cli"
+          rm -rf "$OC_DL" "$OC_DIR"; mkdir -p "$OC_DL" "$OC_DIR"
+          curl -fsSL "$OC_BASE/SHA256SUMS" -o "$OC_DL/SHA256SUMS"
+          curl -fsSL "$OC_BASE/opencode-${OC_TARGET}.tar.gz" -o "$OC_DL/opencode-${OC_TARGET}.tar.gz"
+          (cd "$OC_DL" && grep -E "  opencode-${OC_TARGET}\.tar\.gz\$" SHA256SUMS | sha256sum -c -)
+          tar -xzf "$OC_DL/opencode-${OC_TARGET}.tar.gz" -C "$OC_DIR"
+          OPENCODE_BIN="$OC_DIR/opencode"
           GOT=$("$OPENCODE_BIN" --version)
-          if [ "$GOT" != "$OPENCODE_VERSION" ]; then
-            echo "::error::installed OpenCode $GOT, expected $OPENCODE_VERSION."; exit 1
+          if [ "$GOT" != "opencode v$OPENCODE_VERSION" ]; then
+            echo "::error::installed OpenCode '$GOT', expected 'opencode v$OPENCODE_VERSION'."; exit 1
           fi
           export OPENCODE_BIN OPENCODE_HOME="$RUNNER_TEMP/opencode"
           # Writes the isolated config (provider and model included: the auditor reads them from it),
