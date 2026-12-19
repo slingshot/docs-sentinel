@@ -1,0 +1,8 @@
+{
+  "name": "docs-sentinel-git-guard",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  }
+}

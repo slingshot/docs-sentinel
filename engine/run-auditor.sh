@@ -17,7 +17,9 @@
 #                             bench. Contract: `$AUDITOR_BIN -p <prompt>` edits the working tree and
 #                             prints stream-json (assistant text events + one terminal result event).
 #                             Which tools the auditor gets is the binary's business; the default
-#                             gives it read/glob/grep/edit and no shell (see opencode-setup.sh).
+#                             gives it read/glob/grep/edit and write, and no shell (see
+#                             opencode-setup.sh). OpenCode 2.6.4 has no `list` tool; `read` lists
+#                             directories.
 #   MAX_ATTEMPTS  (optional)  default 2
 #   DIFF_EXCLUDE, RUNNER_TEMP, GITHUB_STEP_SUMMARY (optional)
 #
@@ -50,8 +52,9 @@ reset_tree() {
 # before each attempt and compares right after, BEFORE any git command runs on the result. On a
 # mismatch .git is restored from a tar snapshot (no git involved) and the step fails without retry.
 # Excluded: objects/ (content-addressed; a stray object is inert unless a ref, which IS checked,
-# points at it), `opencode` (OpenCode's own project-id file) and `index`, which read-only commands
-# like `git status` rewrite; whatever it stages still has to pass guardrail.sh's diff against HEAD.
+# points at it), `opencode` (OpenCode's project-id file; 1.19.6 wrote it, 2.6.4 does not with
+# snapshots off, kept as tolerance) and `index`, which read-only commands like `git status` rewrite;
+# whatever it stages still has to pass guardrail.sh's diff against HEAD.
 GIT_SNAP="$TMP/git-guard.tar"
 if command -v sha256sum > /dev/null 2>&1; then HASH=(sha256sum); else HASH=(shasum -a 256); fi
 
@@ -149,6 +152,49 @@ if [ "${#escaping[@]}" -gt 0 ]; then
   {
     echo "degraded=execution"
     echo "degraded_reason=symlink(s) leaving the repository or nested git repositories: ${listing}"
+    echo "summary_path=$SUMMARY_OUT"
+  } >> "$GITHUB_OUTPUT"
+  : > "$SUMMARY_OUT"
+  exit 1
+fi
+
+# ─── Credentials in .git/config ──────────────────────────────────────────────────────────────────
+# grep/glob can reach files under .git, where the PR checkout stores GITHUB_TOKEN as
+# http.<url>.extraheader and where a repo may carry a credential helper or a remote URL with
+# userinfo. Those must never be exposed to a model, so refuse to start before any attempt. Read
+# the repository's local config WITH its includes: actions/checkout@v7 does not write the token into
+# .git/config itself but an includeIf.gitdir:<repo>/.git.path pointing at a credentials file.
+# Report categories, never values (a value/key can hold a token).
+bad_creds=()
+add_bad_cred() {
+  local c="$1" b
+  for b in ${bad_creds[@]+"${bad_creds[@]}"}; do [ "$b" = "$c" ] && return 0; done
+  bad_creds+=("$c")
+}
+while IFS= read -r -d '' entry; do
+  if [[ "$entry" == *$'\n'* ]]; then
+    key=${entry%%$'\n'*}
+    value=${entry#*$'\n'}
+  else
+    key=$entry
+    value=""
+  fi
+  lk=$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')
+  case "$lk" in
+    http.*.extraheader) add_bad_cred "http.*.extraheader" ;;
+    credential.*) add_bad_cred "credential.*" ;;
+    remote.*.url | remote.*.pushurl)
+      if [[ "$value" =~ ://[^/@[:space:]]+@ ]]; then add_bad_cred "remote URL with userinfo"; fi ;;
+    url.*.insteadof | url.*.pushinsteadof)
+      if [[ "$key $value" =~ ://[^/@[:space:]]+@ ]]; then add_bad_cred "url.* with userinfo"; fi ;;
+  esac
+done < <(git config --local --includes --list --null 2> /dev/null || true)
+if [ "${#bad_creds[@]}" -gt 0 ]; then
+  listing=$(printf '%s; ' "${bad_creds[@]}" | sed 's/; $//')
+  echo "::error::Refusing to run the auditor: the repository's git config holds credentials (${listing}). Remove them (e.g. actions/checkout with persist-credentials: false) and rerun."
+  {
+    echo "degraded=execution"
+    echo "degraded_reason=repository git config holds credentials: ${listing}"
     echo "summary_path=$SUMMARY_OUT"
   } >> "$GITHUB_OUTPUT"
   : > "$SUMMARY_OUT"

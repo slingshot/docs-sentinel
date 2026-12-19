@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # The auditor binary run-auditor.sh invokes: `opencode-auditor.sh -p <prompt>`. Runs OpenCode headless
 # in the isolated home opencode-setup.sh prepared, keeps its raw events, and prints them normalized to
-# the minimal stream-json contract classify-run.sh and extract-summary.sh read: one assistant event per
-# text part, then exactly one terminal result event.
+# the minimal stream-json contract classify-run.sh and extract-summary.sh read: assistant events for
+# the final assistant message's text parts, then exactly one terminal result event.
 #
-# The completion contract lives HERE, because OpenCode's exit status is not enough on its own. A
-# generation cut off at the output limit exits 0 with no error event; only the final step's finish
-# reason ("length" instead of "stop") gives it away. A run counts as completed only when ALL hold:
+# The completion contract lives HERE, because OpenCode's exit status is not enough on its own.
+# OpenCode 2.6.4 changes two behaviours this guards against:
+#   - output truncation no longer just ends with finish reason "length": after two automatic
+#     continuations it emits an `output-limit` error event (and exits non-zero).
+#   - 5xx/transport errors are retried ~10 times by OpenCode itself (~90 s, emitting `retry` events)
+#     before the terminal `error` event. A dropped stream can emit partial `text` events and each
+#     retry gets a new messageID, so only text parts of the LAST assistant message are emitted; a
+#     partial answer from a failed attempt can never be taken as the summary.
+# A run counts as completed only when ALL hold:
 #   - OpenCode was not killed by the timeout
-#   - no `error` event (provider errors, retries exhausted, unknown model, ...)
+#   - no `error` event (provider errors, retries exhausted, output limit, unknown model, ...)
 #   - OpenCode exited 0
 #   - every event line parses as a JSON object
 #   - at least one step finished, and the LAST step_finish has reason "stop"
@@ -66,9 +72,11 @@ n=1
 while [ -e "$TMP/opencode-events-$n.jsonl" ]; do n=$((n + 1)); done
 RAW="$TMP/opencode-events-$n.jsonl"
 
-args=(run --format json --pure --title docs-sentinel -m "$MODEL")
-if [ -n "$AUDITOR_EFFORT" ]; then args+=(--variant "$AUDITOR_EFFORT"); fi
-args+=("$message")
+# `--standalone` forces a private server even if a background service is registered. `-m` carries the
+# effort as `provider/model#variant`; 2.6.4 removed the old separate variant flags.
+MODEL_ARG="$MODEL"
+if [ -n "$AUDITOR_EFFORT" ]; then MODEL_ARG="$MODEL#$AUDITOR_EFFORT"; fi
+args=(run --standalone --format json --title docs-sentinel -m "$MODEL_ARG" "$message")
 
 # `timeout` is coreutils (present on GitHub's Linux runners). Without it, the workflow's step timeout
 # is the only bound.
@@ -89,7 +97,8 @@ rc=$?
 set -e
 
 # Normalize. Each raw line is kept as a string first, so a truncated or non-object line is detected
-# rather than skipped. `cost` is OpenCode's estimate from its own catalog prices.
+# rather than skipped. `cost` is OpenCode's estimate from its own catalog prices; tokens live under
+# step_finish.part.tokens (2.6.4 has no tokens.total) and are summed field by field.
 jq -R -s -c --argjson rc "$rc" --argjson timeout "$TIMEOUT_SECS" '
   [ split("\n")[] | select(test("\\S")) | (try fromjson catch {__malformed: true}) ] as $raw
   | [ $raw[] | select(type == "object" and (has("__malformed") | not)) ] as $ev
@@ -98,19 +107,23 @@ jq -R -s -c --argjson rc "$rc" --argjson timeout "$TIMEOUT_SECS" '
   | [ $ev[] | select(.type == "error") ] as $errors
   | [ $ev[] | select(.type == "step_finish") ] as $steps
   | ($steps | last | .part.reason // null) as $finish
+  | ([ $ev[] | select(.type == "text" and (.part.messageID // null) != null) | .part.messageID ] | last) as $last_msg
   | (if $rc == 124 or $rc == 137 then "opencode timed out after \($timeout)s"
      elif ($errors | length) > 0 then
        ($errors[0].error) as $e
-       | "opencode error: " + (($e.name // "error") | tostring)
-         + (if ($e.data.statusCode // null) != null then " \($e.data.statusCode)" else "" end)
-         + (if ($e.data.message // null) != null then ": \($e.data.message)" else "" end)
+       | "opencode error: " + (($e.type // $e.name // "error") | tostring)
+         + (if ($e.status // $e.data.statusCode // null) != null
+            then " \($e.status // $e.data.statusCode)" else "" end)
+         + (if ($e.message // $e.data.message // null) != null
+            then ": \($e.message // $e.data.message)" else "" end)
      elif $rc != 0 then "opencode exited with status \($rc)"
      elif $ok != $total then "malformed or truncated opencode event stream (\($ok)/\($total) lines parsed)"
      elif ($steps | length) == 0 then "opencode finished no step"
      elif $finish != "stop" then "final step ended with reason \"\($finish)\", not \"stop\""
      else null end) as $failure
   | ( $ev[]
-      | select(.type == "text" and (.part.text | type) == "string")
+      | select(.type == "text" and $last_msg != null and .part.messageID == $last_msg
+               and (.part.text | type) == "string")
       | {type: "assistant", message: {content: [{type: "text", text: .part.text}]}} ),
     ( {type: "result",
        subtype: (if $failure == null then "success" else "error_during_execution" end),

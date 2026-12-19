@@ -15,6 +15,7 @@ setup() {
   git add -A && git commit -qm init
   git commit -q --allow-empty -m second
 
+  export PATH="$BATS_TEST_DIRNAME/fake-bin:$PATH"   # stub curl for setup's catalog probe
   export GITHUB_OUTPUT="$BATS_TEST_TMPDIR/gh_out"; : > "$GITHUB_OUTPUT"
   export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/step_sum"; : > "$GITHUB_STEP_SUMMARY"
   export RUNNER_TEMP="$BATS_TEST_TMPDIR"
@@ -166,7 +167,7 @@ oc_runs() { ls "$RUNNER_TEMP"/opencode-events-*.jsonl 2>/dev/null | grep -c '' |
   run_auditor
   [ "$status" -eq 0 ]
   [ "$(out degraded)" = "execution" ]
-  [[ "$(out degraded_reason)" == *"APIError 500: upstream exploded"* ]]
+  [[ "$(out degraded_reason)" == *"provider.internal 500: upstream exploded"* ]]
   [ "$(oc_runs)" -eq 2 ]
   [ -z "$(git status --porcelain)" ]
   grep -q "readme v1" README.md
@@ -192,6 +193,7 @@ oc_runs() { ls "$RUNNER_TEMP"/opencode-events-*.jsonl 2>/dev/null | grep -c '' |
   use_opencode length
   run_auditor
   [ "$(out degraded)" = "execution" ]
+  [[ "$(out degraded_reason)" == *"output-limit"* ]]
   [ -z "$(git status --porcelain)" ]
 }
 
@@ -202,6 +204,77 @@ oc_runs() { ls "$RUNNER_TEMP"/opencode-events-*.jsonl 2>/dev/null | grep -c '' |
   [ "$(out degraded)" = "hygiene" ]
   [ "$(oc_runs)" -eq 2 ]
   grep -q "edited" README.md
+}
+
+# ─── Credentials in .git/config: refuse to start before any model call, never echo values ─────────
+
+@test "http.*.extraheader in local git config refuses to start; the value never leaks" {
+  git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic c2VjcmV0LXRva2Vu"
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::Refusing to run the auditor"* ]]
+  [[ "$output" == *"http.*.extraheader"* ]]
+  [ "$(out degraded)" = "execution" ]
+  [[ "$(out degraded_reason)" == *"git config holds credentials"* ]]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+  ! grep -q "c2VjcmV0LXRva2Vu" "$GITHUB_OUTPUT" || return 1
+  ! printf '%s\n' "$output" | grep -q "c2VjcmV0LXRva2Vu" || return 1
+}
+
+@test "a token in a file the local git config includes (actions/checkout v7 layout) refuses to start" {
+  printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic c2VjcmV0LXRva2Vu\n' > "$BATS_TEST_TMPDIR/creds.config"
+  git config --local "includeIf.gitdir:$(pwd -P)/.git.path" "$BATS_TEST_TMPDIR/creds.config"
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"http.*.extraheader"* ]]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+  ! grep -q "c2VjcmV0LXRva2Vu" "$GITHUB_OUTPUT" || return 1
+}
+
+@test "a credential helper in local git config refuses to start" {
+  git config --local credential.helper "store --file=$BATS_TEST_TMPDIR/creds"
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"credentials (credential.*)"* ]]
+  [ "$(out degraded)" = "execution" ]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+}
+
+@test "a remote URL with userinfo refuses to start; the token never leaks" {
+  git config --local remote.origin.url "https://x-access-token:ghs_supersecret@github.com/org/repo.git"
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"remote URL with userinfo"* ]]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+  ! printf '%s\n' "$output" | grep -q "ghs_supersecret" || return 1
+  ! grep -q "ghs_supersecret" "$GITHUB_OUTPUT" || return 1
+}
+
+@test "a url.*.insteadOf with userinfo refuses to start; the token never leaks" {
+  git config --local 'url.https://ghp_secret_token@github.com/.insteadOf' "https://github.com/"
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"url.* with userinfo"* ]]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 0 ]
+  ! printf '%s\n' "$output" | grep -q "ghp_secret_token" || return 1
+  ! grep -q "ghp_secret_token" "$GITHUB_OUTPUT" || return 1
+}
+
+@test "an ordinary https or ssh remote and non-credential http settings are allowed" {
+  git config --local remote.origin.url "https://github.com/org/repo.git"
+  git config --local remote.upstream.url "git@github.com:org/repo.git"
+  git config --local remote.push.url "https://github.com/org/repo.git"
+  git config --local http.https://github.com/.sslverify false
+  make_auditor "$(declare -f emit_ok_stream); emit_ok_stream"
+  run_auditor
+  [ "$status" -eq 0 ]
+  [ "$(out degraded)" = "" ]
+  [ "$(grep -c '' "$ATTEMPT_LOG")" -eq 1 ]
 }
 
 # ─── .git integrity: whatever the auditor binary allows, tampered git metadata never reaches git ──

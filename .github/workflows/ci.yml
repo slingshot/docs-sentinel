@@ -17,6 +17,10 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q bats shellcheck
       - name: Shellcheck engine scripts
         run: shellcheck engine/*.sh
+      - name: Confirm bash 5 for bats (macOS bash 3.2 silently ignores failing [[ ]] mid-test)
+        run: |
+          bash --version | head -1
+          (( BASH_VERSINFO[0] >= 5 ))
       - name: Run engine tests
         run: bats tests
       - name: Lint workflows
@@ -27,7 +31,7 @@ jobs:
   # Proves the auditor's isolation against the REAL pinned OpenCode: a hostile repo's config,
   # plugins, MCP servers and instruction files are ignored, .git and other directories are
   # refused, and truncated or failed runs classify as execution failures. Offline: model traffic
-  # goes to a fake OpenRouter on loopback, so no key is needed.
+  # goes to a fake OpenRouter / Vercel AI Gateway on loopback, so no key is needed.
   live:
     runs-on: ubuntu-latest
     steps:
@@ -36,11 +40,28 @@ jobs:
       - name: Install bats
         run: sudo apt-get update -q && sudo apt-get install -y -q bats
       - name: Install the OpenCode version audit.yml pins
+        env:
+          RUNNER_ARCH: ${{ runner.arch }}
         run: |
           set -euo pipefail
           V=$(sed -n "/^      opencode-version:/,/default:/s/^ *default: '\(.*\)'$/\1/p" .github/workflows/audit.yml)
           [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::could not read opencode-version from audit.yml"; exit 1; }
-          npm install -g --prefix "$RUNNER_TEMP/opencode-cli" "opencode-ai@$V"
-          echo "OPENCODE_LIVE_BIN=$RUNNER_TEMP/opencode-cli/bin/opencode" >> "$GITHUB_ENV"
+          case "$RUNNER_ARCH" in
+            X64)   OC_TARGET="linux-x64" ;;
+            ARM64) OC_TARGET="linux-arm64" ;;
+            *) echo "::error::OpenCode $V is installed only on Linux runners (RUNNER_ARCH X64 or ARM64; got '$RUNNER_ARCH')."; exit 1 ;;
+          esac
+          # Same install as audit.yml: the pinned release archive, verified against its SHA256SUMS.
+          BASE="https://github.com/anomalyco/opencode/releases/download/v${V}"
+          OC_DL="$RUNNER_TEMP/oc-dl"; OC_DIR="$RUNNER_TEMP/opencode-cli"
+          mkdir -p "$OC_DL" "$OC_DIR"
+          curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 "$BASE/SHA256SUMS" -o "$OC_DL/SHA256SUMS"
+          curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 "$BASE/opencode-${OC_TARGET}.tar.gz" -o "$OC_DL/opencode-${OC_TARGET}.tar.gz"
+          (cd "$OC_DL" && grep -E "  opencode-${OC_TARGET}\.tar\.gz\$" SHA256SUMS | sha256sum -c -)
+          tar -xzf "$OC_DL/opencode-${OC_TARGET}.tar.gz" -C "$OC_DIR"
+          OPENCODE_BIN="$OC_DIR/opencode"
+          GOT=$("$OPENCODE_BIN" --version)
+          [ "$GOT" = "opencode v$V" ] || { echo "::error::installed OpenCode '$GOT', expected 'opencode v$V'"; exit 1; }
+          echo "OPENCODE_LIVE_BIN=$OPENCODE_BIN" >> "$GITHUB_ENV"
       - name: Run live isolation tests
         run: bats tests/opencode-live.bats

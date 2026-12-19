@@ -67,13 +67,13 @@ Notes:
 - The defaults (budgets 15 files / 800 lines, lockfile skip list, `docs/sync` branch, DeepSeek V4.1
   Flash 1214 via OpenRouter) are sensible — only add `with:` keys the survey justifies. Full inputs table:
   [README → Inputs](https://github.com/slingshot/docs-sentinel#inputs).
-- The auditor is OpenCode and talks to OpenRouter, or to the Vercel AI Gateway with
+- The auditor is OpenCode 2.x and talks to OpenRouter, or to the Vercel AI Gateway with
   `provider: vercel` (then `MODEL_API_KEY` is an AI Gateway key); there is no Anthropic-native path.
   Use the gateway only if the user asks for it or the org already uses it. To change models, set
   `model` to a slug of that provider (Anthropic models included, e.g. `anthropic/claude-haiku-5.5`;
   gateway slugs can differ from OpenRouter's, e.g. `zai/glm-5.3-flash`) and `effort` to a variant
-  that model declares, or `''`. A combination the pinned OpenCode does not support fails the job
-  with the valid values listed.
+  that model declares in the pinned OpenCode, or `''`. A combination the pinned OpenCode does not
+  support fails the job with the valid values listed.
 - If the repo already calls `audit.yml@v1`, follow
   [README → Upgrading from v1](https://github.com/slingshot/docs-sentinel#upgrading-from-v1).
 - The sync commit auto-matches your repo's commit convention (commitlint, commit templates,

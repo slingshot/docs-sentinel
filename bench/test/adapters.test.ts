@@ -39,15 +39,26 @@ test("claude-code shim: removes every tool but Read/Edit/Grep/Glob with --tools,
   for (const f of ["--permission-mode", "--output-format", "--verbose"]) expect(argv).toContain(f);
 });
 
-test("opencode: prepared by the production engine, routed through the proxy", async () => {
+test("opencode: prepared by the production engine (V2 config), routed through the proxy", async () => {
   const s = await sb();
   const p = await adapters.opencode.prepare(s, loadModels()["glm-5.3-flash"], proxy);
   const cfg = JSON.parse(readFileSync(join(s.home, "opencode", "opencode.json"), "utf8"));
-  expect(cfg.provider.openrouter.options.baseURL).toBe("http://127.0.0.1:5555/api/v1");
+  expect(cfg.providers.openrouter.settings.baseURL).toBe("http://127.0.0.1:5555/api/v1");
   expect(cfg.model).toBe("openrouter/z-ai/glm-5.3-flash");
-  expect(cfg.small_model).toBe("openrouter/z-ai/glm-5.3-flash");
-  for (const t of ["bash", "webfetch", "websearch", "task", "skill"]) expect(cfg.permission[t]).toBe("deny");
-  expect(cfg.permission.edit[".git/*"]).toBe("deny");
+  expect(cfg.agents.title.model).toBe("openrouter/z-ai/glm-5.3-flash");
+  expect(cfg.agents.summary.model).toBe("openrouter/z-ai/glm-5.3-flash");
+  expect(cfg.update).toBe("disable");
+  expect(cfg.share).toBe("disabled");
+  expect(cfg.snapshots).toBe(false);
+  expect(cfg.small_model).toBeUndefined();
+  expect(cfg.permission).toBeUndefined();
+  expect(cfg.tools).toBeUndefined();
+  expect(cfg.permissions).toContainEqual({ action: "*", resource: "*", effect: "deny" });
+  expect(cfg.permissions).toContainEqual({ action: "edit", resource: ".git/*", effect: "deny" });
+  expect(cfg.permissions).toContainEqual({ action: "read", resource: "*/.git/*", effect: "deny" });
+  expect(cfg.policies).toContainEqual({ action: "provider.use", resource: "*", effect: "deny" });
+  expect(cfg.policies).toContainEqual({ action: "provider.use", resource: "openrouter", effect: "allow" });
+  expect(cfg.plugins).toContain("-opencode.tools");
   expect(p.auditorBin.endsWith("/engine/opencode-auditor.sh")).toBe(true);
   expect(p.env.OPENROUTER_API_KEY).toBe("bench-tok");
   expect(p.env.AUDITOR_EFFORT).toBe("high");

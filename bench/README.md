@@ -14,9 +14,14 @@ cd bench && bun install && bun test
 
 `opencode`, the harness production ships, runs through the production engine path itself
 (`engine/opencode-setup.sh` and `engine/opencode-auditor.sh`), so a bench run measures exactly what the
-workflow runs. Only the endpoint differs: the recording proxy below. Every other harness runs through
+workflow runs. Only the endpoint differs: the recording proxy below. `bench/scripts/install-tools.sh`
+installs `@opencode/cli@2.6.4` from `config/harnesses.json` (the same build as the workflow's pinned
+OpenCode release; `tests/pins.bats` keeps the pins in lockstep). Every other harness runs through
 `shims/`. Stage `P` re-runs the production harness and model on the Stage B cases, to check parity
 after engine changes.
+
+The benchmark numbers in the root README were measured with GLM 5.3 Flash on OpenCode 1.19.6, before
+the default model and the 2.6.4 harness port.
 
 ## Trust boundaries
 
