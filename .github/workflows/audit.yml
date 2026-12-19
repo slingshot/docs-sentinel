@@ -262,8 +262,8 @@ jobs:
           OC_DL="$RUNNER_TEMP/oc-dl"
           OC_DIR="$RUNNER_TEMP/opencode-cli"
           rm -rf "$OC_DL" "$OC_DIR"; mkdir -p "$OC_DL" "$OC_DIR"
-          curl -fsSL "$OC_BASE/SHA256SUMS" -o "$OC_DL/SHA256SUMS"
-          curl -fsSL "$OC_BASE/opencode-${OC_TARGET}.tar.gz" -o "$OC_DL/opencode-${OC_TARGET}.tar.gz"
+          curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 "$OC_BASE/SHA256SUMS" -o "$OC_DL/SHA256SUMS"
+          curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 "$OC_BASE/opencode-${OC_TARGET}.tar.gz" -o "$OC_DL/opencode-${OC_TARGET}.tar.gz"
           (cd "$OC_DL" && grep -E "  opencode-${OC_TARGET}\.tar\.gz\$" SHA256SUMS | sha256sum -c -)
           tar -xzf "$OC_DL/opencode-${OC_TARGET}.tar.gz" -C "$OC_DIR"
           OPENCODE_BIN="$OC_DIR/opencode"
@@ -558,8 +558,8 @@ jobs:
           OC_DL="$RUNNER_TEMP/oc-dl"
           OC_DIR="$RUNNER_TEMP/opencode-cli"
           rm -rf "$OC_DL" "$OC_DIR"; mkdir -p "$OC_DL" "$OC_DIR"
-          curl -fsSL "$OC_BASE/SHA256SUMS" -o "$OC_DL/SHA256SUMS"
-          curl -fsSL "$OC_BASE/opencode-${OC_TARGET}.tar.gz" -o "$OC_DL/opencode-${OC_TARGET}.tar.gz"
+          curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 "$OC_BASE/SHA256SUMS" -o "$OC_DL/SHA256SUMS"
+          curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 "$OC_BASE/opencode-${OC_TARGET}.tar.gz" -o "$OC_DL/opencode-${OC_TARGET}.tar.gz"
           (cd "$OC_DL" && grep -E "  opencode-${OC_TARGET}\.tar\.gz\$" SHA256SUMS | sha256sum -c -)
           tar -xzf "$OC_DL/opencode-${OC_TARGET}.tar.gz" -C "$OC_DIR"
           OPENCODE_BIN="$OC_DIR/opencode"
